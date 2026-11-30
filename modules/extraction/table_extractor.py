@@ -54,6 +54,23 @@ class BPSTableExtractor:
         return words if isinstance(words, list) else []
 
     @staticmethod
+    def _effective_data_col_count(raw_matrix: List[List[Any]]) -> int:
+        """Counts columns that have at least one non-empty data cell below the header."""
+        if not raw_matrix or len(raw_matrix) < 2:
+            return len(raw_matrix[0]) if raw_matrix and raw_matrix[0] else 0
+        header_depth = TableCleaner.detect_header_rows(raw_matrix)
+        data_rows = raw_matrix[header_depth:]
+        if not data_rows:
+            return len(raw_matrix[0]) if raw_matrix[0] else 0
+        non_empty_cols = {
+            c_idx
+            for row in data_rows
+            for c_idx, cell in enumerate(row)
+            if cell is not None and str(cell).strip() != ""
+        }
+        return len(non_empty_cols)
+
+    @staticmethod
     def _has_merged_numeric_cells(raw_matrix: List[List[Any]]) -> bool:
         """Returns True if >= 2 data rows contain cells with 3+ space-separated numeric tokens."""
         if not raw_matrix or len(raw_matrix) < 3:
@@ -946,21 +963,26 @@ class BPSTableExtractor:
                                     continue
 
                                 cleaned_df = None
+                                raw_eff_cols = self._effective_data_col_count(raw_matrix)
                                 if (
                                     raw_matrix[0]
-                                    and len(raw_matrix[0]) <= 3
+                                    and (len(raw_matrix[0]) <= 3 or raw_eff_cols <= 3)
                                     and self._has_merged_numeric_cells(raw_matrix)
                                 ):
                                     split_matrix = self._split_merged_columns_from_words(
                                         clean_page,
                                         tbl.bbox,
-                                        raw_col_count=len(raw_matrix[0]),
+                                        raw_col_count=raw_eff_cols,
                                     )
                                     if (
                                         split_matrix
                                         and len(split_matrix) >= 3
                                         and split_matrix[0]
-                                        and len(split_matrix[0]) > len(raw_matrix[0])
+                                        and (
+                                            self._effective_data_col_count(split_matrix) > raw_eff_cols
+                                            or len(split_matrix[0]) > len(raw_matrix[0])
+                                        )
+                                        and not self._has_merged_numeric_cells(split_matrix)
                                     ):
                                         split_df = self.cleaner.clean_table_dataframe(split_matrix)
                                         if split_df is not None and self.cleaner.is_valid_statistical_table(split_df, context["judul_tabel"]):

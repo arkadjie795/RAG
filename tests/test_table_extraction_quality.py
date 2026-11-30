@@ -798,6 +798,85 @@ class TestTableExtractionQuality(unittest.TestCase):
         self.assertNotIn("2.4.5", joined_text)
         self.assertNotIn("Status", joined_text)
 
+    def test_extract_tables_from_pdf_splits_collapsed_data_cols_with_full_header_row(self):
+        extractor = BPSTableExtractor()
+        # Gender 2025 p.33 Tabel 3.1: 4 header boxes, but data rows collapsed into col 1 with None in cols 2..3
+        collapsed_matrix = [
+            ["Tahun", "IPM Laki-laki", "IPM Perempuan", "IPG"],
+            ["(1)", "(2) (3) (4)", None, None],
+            ["2021", "77,05 70,23 91,15", None, None],
+            ["2022", "77,87 71,07 91,27", None, None],
+            ["2023", "78,63 71,68 91,16", None, None],
+        ]
+        split_words = [
+            {"text": "Tahun", "x0": 80.0, "x1": 115.0, "top": 530.0},
+            {"text": "IPM", "x0": 170.0, "x1": 190.0, "top": 530.0},
+            {"text": "Laki-laki", "x0": 193.0, "x1": 240.0, "top": 530.0},
+            {"text": "IPM", "x0": 290.0, "x1": 310.0, "top": 530.0},
+            {"text": "Perempuan", "x0": 313.0, "x1": 370.0, "top": 530.0},
+            {"text": "IPG", "x0": 430.0, "x1": 455.0, "top": 530.0},
+            {"text": "(1)", "x0": 90.0, "x1": 105.0, "top": 548.0},
+            {"text": "(2)", "x0": 195.0, "x1": 210.0, "top": 548.0},
+            {"text": "(3)", "x0": 320.0, "x1": 335.0, "top": 548.0},
+            {"text": "(4)", "x0": 435.0, "x1": 450.0, "top": 548.0},
+            {"text": "2021", "x0": 85.0, "x1": 110.0, "top": 568.0},
+            {"text": "77,05", "x0": 190.0, "x1": 220.0, "top": 568.0},
+            {"text": "70,23", "x0": 315.0, "x1": 345.0, "top": 568.0},
+            {"text": "91,15", "x0": 430.0, "x1": 460.0, "top": 568.0},
+            {"text": "2022", "x0": 85.0, "x1": 110.0, "top": 588.0},
+            {"text": "77,87", "x0": 190.0, "x1": 220.0, "top": 588.0},
+            {"text": "71,07", "x0": 315.0, "x1": 345.0, "top": 588.0},
+            {"text": "91,27", "x0": 430.0, "x1": 460.0, "top": 588.0},
+            {"text": "2023", "x0": 85.0, "x1": 110.0, "top": 608.0},
+            {"text": "78,63", "x0": 190.0, "x1": 220.0, "top": 608.0},
+            {"text": "71,68", "x0": 315.0, "x1": 345.0, "top": 608.0},
+            {"text": "91,16", "x0": 430.0, "x1": 460.0, "top": 608.0},
+        ]
+
+        mock_tbl = MagicMock()
+        mock_tbl.bbox = (66.7, 524.2, 517.4, 671.5)
+        mock_tbl.extract.return_value = collapsed_matrix
+
+        above_crop = MagicMock()
+        above_crop.extract_text.return_value = "Tabel 3.1 Indeks Pembangunan Gender"
+        below_crop = MagicMock()
+        below_crop.extract_text.return_value = "Sumber: BPS"
+        split_crop = MagicMock()
+        split_crop.extract_words.return_value = split_words
+
+        def crop_dispatch(bbox):
+            if bbox[1] < 524.2:
+                return above_crop
+            if bbox[1] >= 671.5:
+                return below_crop
+            return split_crop
+
+        clean_page = MagicMock()
+        clean_page.height = 800.0
+        clean_page.width = 600.0
+        clean_page.lines = [1, 2, 3, 4]
+        clean_page.rects = []
+        clean_page.extract_text.return_value = "Tabel 3.1 Indeks Pembangunan Gender"
+        clean_page.find_tables.return_value = [mock_tbl]
+        clean_page.crop.side_effect = crop_dispatch
+
+        raw_page = MagicMock()
+        raw_page.filter.return_value = clean_page
+
+        mock_pdf = MagicMock()
+        mock_pdf.pages = [raw_page]
+        mock_pdf.__enter__.return_value = mock_pdf
+        mock_pdf.__exit__.return_value = False
+
+        with patch("modules.extraction.table_extractor.pdfplumber.open", return_value=mock_pdf):
+            with patch.object(Path, "exists", return_value=True):
+                tables = extractor.extract_tables_from_pdf(Path("dummy.pdf"), pages_to_extract=[1])
+
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(tables[0]["kolom"], ["Tahun", "IPM_Laki_laki", "IPM_Perempuan", "IPG"])
+        self.assertEqual(tables[0]["records"][0]["IPM_Laki_laki"], 77.05)
+        self.assertEqual(tables[0]["records"][0]["IPG"], 91.15)
+
 
 if __name__ == "__main__":
     unittest.main()
