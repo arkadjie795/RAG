@@ -59,6 +59,9 @@ docker compose up -d --build
 ## Changelog
 
 ### 2026-11-30
+- **Sinkronisasi Arsip PDF Server & Peningkatan Verifikasi Ekstraksi**:
+  - Memperbarui [`scripts/verify_sample_extraction.py`](scripts/verify_sample_extraction.py) dengan argumen `--target <doc_id>:<p1,p2>` yang dapat diulang untuk menguji halaman spesifik per publikasi dalam satu eksekusi, serta mode `--reextract-doc <doc_id>` (tetap *dry-run* secara default, dan melakukan *upsert* non-destruktif ke `statistical_tables` hanya ketika `--apply` turut diberikan).
+  - Menambahkan [`scripts/download_server_pdfs.py`](scripts/download_server_pdfs.py) sebagai pengunduh arsip PDF resmi BPS Demak yang *idempotent* dari tabel `publications` (pemeriksaan ruang disk minimal `5 GB`, melewati file valid yang sudah ada, resolusi URL PDF resmi via `BPSWebApiClient` / `view/model/publication`, penulisan atomik `.tmp` -> `.pdf`, perhitungan SHA-256, serta dukungan `--limit` dan `--dry-run`).
 - **Pembenahan Kualitas Ekstraksi Tabel, Filter Watermark, & Paritas Hitungan SQL**:
   - Memperbaiki pembersihan teks & batas header pada `modules/extraction/table_cleaner.py` (normalisasi spasi kata menempel sambil menjaga akronim, deteksi baris header berhenti sebelum baris angka/kolom tergabung, serta penolakan tabel watermark generik `Tabel Statistik` / fragmen URL `demakkab.bps.go.id`).
   - Memperkuat `modules/extraction/table_extractor.py` & `modules/extraction/ocr_handler.py` dengan pemecahan kolom tabel semi-bordered berbasis X-interval kata (`_split_merged_columns_from_words`), `text_x_tolerance=2`, filter karakter/bbox watermark diagonal (`is_clean_char`), dan penghapusan fallback judul palsu `Tabel Statistik`.

@@ -19,6 +19,10 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from config.database import get_db_cursor
 from config.settings import settings
 from modules.extraction.table_extractor import BPSTableExtractor
@@ -46,6 +50,23 @@ def parse_pages_arg(pages_raw: Optional[str]) -> Optional[List[int]]:
             raise ValueError(f"Page numbers must be >= 1, got {val}")
         pages.append(val)
     return pages or None
+
+
+def parse_target_arg(target_raw: str) -> Tuple[str, Optional[List[int]]]:
+    """Parses '<doc_id>:<p1,p2>' (or '<doc_id>') into (doc_id, pages)."""
+    if not target_raw or not target_raw.strip():
+        raise ValueError("Empty --target value")
+    raw = target_raw.strip()
+    if ":" in raw:
+        doc_part, pages_part = raw.rsplit(":", 1)
+        doc_id = doc_part.strip()
+        pages = parse_pages_arg(pages_part)
+    else:
+        doc_id = raw
+        pages = None
+    if not doc_id:
+        raise ValueError(f"Missing doc_id in --target value: {target_raw!r}")
+    return doc_id, pages
 
 
 def _is_valid_pdf_file(path: Path) -> bool:
@@ -171,9 +192,10 @@ def resolve_sample_pdf(
     Uses local_file_path if present, else cached sample or downloads into verify_samples/.
     """
     if local_file_path:
-        candidate = Path(local_file_path)
-        if _is_valid_pdf_file(candidate):
-            return candidate, f"local_file_path ({candidate})"
+        raw_candidate = Path(local_file_path)
+        for candidate in (raw_candidate, PROJECT_ROOT / raw_candidate):
+            if _is_valid_pdf_file(candidate):
+                return candidate, f"local_file_path ({candidate})"
 
     cached_path = SAMPLE_CACHE_DIR / f"{doc_id}.pdf"
     if _is_valid_pdf_file(cached_path):
@@ -248,6 +270,45 @@ def _print_table_block(label: str, tables: List[Dict[str, Any]], max_rows: int =
             print(f"        ... ({len(records) - max_rows} more rows)")
 
 
+def _strip_null_bytes(obj: Any) -> Any:
+    """Recursively strips NUL bytes from strings so PostgreSQL text/JSONB inserts never fail."""
+    if isinstance(obj, str):
+        return obj.replace("\x00", "")
+    if isinstance(obj, dict):
+        return {_strip_null_bytes(k): _strip_null_bytes(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_strip_null_bytes(v) for v in obj]
+    return obj
+
+
+def _extract_table_number(table_title: str) -> str:
+    """Extracts dotted table number (e.g. '2.9' or '4.2.2') from a table caption."""
+    m = re.match(r"^(?:tabel|table)\s+(\d+(?:\.\d+)*)\b", (table_title or "").strip(), re.IGNORECASE)
+    return m.group(1) if m else ""
+
+
+def _extract_year_hint(table_title: str, doc_title: str, release_date: Optional[str]) -> str:
+    """Derives a 4-digit statistical year hint from table title, document title, or release_date."""
+    for text in (table_title or "", doc_title or ""):
+        years = re.findall(r"\b(19\d{2}|20\d{2})\b", text)
+        if years:
+            return years[-1]
+    if release_date:
+        m = re.match(r"^(\d{4})", str(release_date).strip())
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _extract_kecamatan_hint(doc_title: str, table_title: str) -> str:
+    """Infers Kecamatan scope from publication/table title, defaulting to Kabupaten Demak."""
+    for text in (doc_title or "", table_title or ""):
+        m = re.search(r"\bKecamatan\s+([A-Za-z]+)\b", text)
+        if m:
+            return f"Kecamatan {m.group(1)}"
+    return "Kabupaten Demak"
+
+
 def _apply_extracted_updates(doc_id: str, extracted_tables: List[Dict[str, Any]]) -> int:
     """
     Updates existing matching `statistical_tables` rows in PostgreSQL when --apply is set.
@@ -259,8 +320,8 @@ def _apply_extracted_updates(doc_id: str, extracted_tables: List[Dict[str, Any]]
             page_num = tbl["halaman"]
             tabel_id = tbl["tabel_id"]
             full_table_id = f"{doc_id}_{tabel_id}"
-            clean_kolom = _sanitize_json_value(tbl["kolom"])
-            clean_records = _sanitize_json_value(tbl["records"])
+            clean_kolom = _strip_null_bytes(_sanitize_json_value(tbl["kolom"]))
+            clean_records = _strip_null_bytes(_sanitize_json_value(tbl["records"]))
             cur.execute(
                 """
                 UPDATE statistical_tables
@@ -273,10 +334,10 @@ def _apply_extracted_updates(doc_id: str, extracted_tables: List[Dict[str, Any]]
                 WHERE doc_id = %s AND table_id = %s AND halaman = %s
                 """,
                 (
-                    tbl["judul_tabel"],
-                    tbl.get("satuan", "N/A"),
-                    tbl.get("sumber", "BPS Kabupaten Demak"),
-                    tbl.get("catatan", ""),
+                    _strip_null_bytes(tbl["judul_tabel"]),
+                    _strip_null_bytes(tbl.get("satuan", "N/A")),
+                    _strip_null_bytes(tbl.get("sumber", "BPS Kabupaten Demak")),
+                    _strip_null_bytes(tbl.get("catatan", "")),
                     json.dumps(clean_kolom, ensure_ascii=False, allow_nan=False),
                     json.dumps(clean_records, ensure_ascii=False, allow_nan=False),
                     doc_id,
@@ -292,21 +353,91 @@ def _apply_extracted_updates(doc_id: str, extracted_tables: List[Dict[str, Any]]
     return updated
 
 
+def _apply_full_publication_tables(
+    doc_id: str,
+    doc_title: str,
+    release_date: Optional[str],
+    extracted_tables: List[Dict[str, Any]],
+) -> int:
+    """
+    Non-destructively upserts full-document extracted tables into `statistical_tables`
+    when `--reextract-doc` is combined with `--apply`.
+    Never executes DROP, TRUNCATE, or DELETE.
+    """
+    if not extracted_tables:
+        return 0
+
+    upserted = 0
+    clean_doc_title = _strip_null_bytes(doc_title or doc_id)
+    upsert_sql = """
+        INSERT INTO statistical_tables (
+            table_id, doc_id, doc_title, table_number, table_title,
+            halaman, kecamatan, tahun, satuan, sumber, catatan, kolom, records
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
+        ON CONFLICT (table_id) DO UPDATE SET
+            doc_title = COALESCE(NULLIF(EXCLUDED.doc_title, ''), statistical_tables.doc_title),
+            table_number = COALESCE(NULLIF(EXCLUDED.table_number, ''), statistical_tables.table_number),
+            table_title = EXCLUDED.table_title,
+            halaman = EXCLUDED.halaman,
+            kecamatan = COALESCE(NULLIF(statistical_tables.kecamatan, ''), EXCLUDED.kecamatan),
+            tahun = COALESCE(NULLIF(statistical_tables.tahun, ''), EXCLUDED.tahun),
+            satuan = EXCLUDED.satuan,
+            sumber = EXCLUDED.sumber,
+            catatan = EXCLUDED.catatan,
+            kolom = EXCLUDED.kolom,
+            records = EXCLUDED.records
+    """
+    with get_db_cursor(commit=True) as cur:
+        for tbl in extracted_tables:
+            page_num = int(tbl["halaman"])
+            tabel_id = tbl["tabel_id"]
+            full_table_id = f"{doc_id}_{tabel_id}"
+            table_title = _strip_null_bytes(tbl["judul_tabel"])
+            table_number = _extract_table_number(table_title)
+            tahun = _extract_year_hint(table_title, clean_doc_title, release_date)
+            kecamatan = _extract_kecamatan_hint(clean_doc_title, table_title)
+            clean_kolom = _strip_null_bytes(_sanitize_json_value(tbl["kolom"]))
+            clean_records = _strip_null_bytes(_sanitize_json_value(tbl["records"]))
+
+            cur.execute(
+                upsert_sql,
+                (
+                    full_table_id,
+                    doc_id,
+                    clean_doc_title,
+                    table_number,
+                    table_title,
+                    page_num,
+                    kecamatan,
+                    tahun,
+                    _strip_null_bytes(tbl.get("satuan", "N/A")),
+                    _strip_null_bytes(tbl.get("sumber", "BPS Kabupaten Demak")),
+                    _strip_null_bytes(tbl.get("catatan", "")),
+                    json.dumps(clean_kolom, ensure_ascii=False, allow_nan=False),
+                    json.dumps(clean_records, ensure_ascii=False, allow_nan=False),
+                ),
+            )
+            upserted += cur.rowcount
+    return upserted
+
+
 def verify_publication(
     doc_id: str,
     target_pages: Optional[List[int]],
     extractor: BPSTableExtractor,
     apply_changes: bool = False,
+    full_upsert: bool = False,
 ) -> Dict[str, Any]:
     """Queries DB Before state, resolves PDF, extracts After state, and prints comparison."""
     print("=" * 88)
     print(f"PUBLICATION: {doc_id}")
-    print(f"MODE: {'APPLY (WRITE)' if apply_changes else 'DRY-RUN (READ-ONLY)'}")
+    mode_label = "APPLY (UPSERT)" if (apply_changes and full_upsert) else ("APPLY (WRITE)" if apply_changes else "DRY-RUN (READ-ONLY)")
+    print(f"MODE: {mode_label}")
     print(f"TARGET PAGES: {target_pages if target_pages else 'ALL'}")
 
     with get_db_cursor(commit=False) as cur:
         cur.execute(
-            "SELECT publication_id, title, local_file_path, pdf_url FROM publications WHERE publication_id = %s",
+            "SELECT publication_id, title, local_file_path, pdf_url, release_date FROM publications WHERE publication_id = %s",
             (doc_id,),
         )
         pub_row = cur.fetchone()
@@ -314,7 +445,7 @@ def verify_publication(
             print(f"[ERROR] Publication '{doc_id}' not found in PostgreSQL `publications` table.")
             return {"doc_id": doc_id, "status": "not_found", "before": [], "after": []}
 
-        _, title, local_file_path, pdf_url = pub_row
+        _, title, local_file_path, pdf_url, release_date = pub_row
         print(f"TITLE: {title}")
 
         if target_pages:
@@ -367,8 +498,9 @@ def verify_publication(
         pages_to_extract=target_pages,
     )
 
-    _print_table_block("BEFORE (PostgreSQL statistical_tables)", before_tables)
-    _print_table_block("AFTER (BPSTableExtractor live output)", extracted_tables)
+    preview_rows = 3 if (full_upsert and len(extracted_tables) > 10) else 10
+    _print_table_block("BEFORE (PostgreSQL statistical_tables)", before_tables, max_rows=preview_rows)
+    _print_table_block("AFTER (BPSTableExtractor live output)", extracted_tables, max_rows=preview_rows)
 
     if not extracted_tables:
         has_fitz = importlib.util.find_spec("fitz") is not None
@@ -383,8 +515,19 @@ def verify_publication(
             print("\n[INFO] 0 digital tables extracted on target page(s).")
 
     if apply_changes and extracted_tables:
-        updated_count = _apply_extracted_updates(doc_id, extracted_tables)
-        print(f"\n[APPLY] Updated {updated_count} row(s) in PostgreSQL `statistical_tables`.")
+        if full_upsert:
+            upserted_count = _apply_full_publication_tables(
+                doc_id=doc_id,
+                doc_title=title or doc_id,
+                release_date=release_date,
+                extracted_tables=extracted_tables,
+            )
+            print(f"\n[APPLY] Upserted {upserted_count} row(s) in PostgreSQL `statistical_tables`.")
+        else:
+            updated_count = _apply_extracted_updates(doc_id, extracted_tables)
+            print(f"\n[APPLY] Updated {updated_count} row(s) in PostgreSQL `statistical_tables`.")
+    elif full_upsert and not apply_changes:
+        print("\n[DRY-RUN] Re-extraction preview complete; pass --apply to upsert into `statistical_tables`.")
 
     return {
         "doc_id": doc_id,
@@ -408,13 +551,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--pages",
         type=str,
         default=None,
-        help="Comma-separated 1-based page numbers to extract (overrides per-doc defaults).",
+        help="Comma-separated 1-based page numbers to extract (overrides per-doc defaults for --doc-id).",
+    )
+    parser.add_argument(
+        "--target",
+        action="append",
+        dest="targets",
+        metavar="DOC_ID:PAGES",
+        help="Repeatable '<doc_id>:<p1,p2>' target specification so multiple publications can each specify their own pages.",
+    )
+    parser.add_argument(
+        "--reextract-doc",
+        action="append",
+        dest="reextract_docs",
+        metavar="DOC_ID",
+        help="Full-document table extraction for <doc_id> (dry-run by default; non-destructive upsert into statistical_tables only when --apply is also passed).",
     )
     parser.add_argument(
         "--apply",
         action="store_true",
         default=False,
-        help="Persist re-extracted rows back to matching PostgreSQL statistical_tables rows (default: dry-run).",
+        help="Persist re-extracted rows back to PostgreSQL statistical_tables (default: dry-run).",
     )
     args = parser.parse_args(argv)
 
@@ -422,17 +579,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     logger.remove()
     logger.add(sys.stderr, level="WARNING")
 
-    doc_ids = args.doc_ids or list(DEFAULT_DOC_PAGES.keys())
-    explicit_pages = parse_pages_arg(args.pages)
+    try:
+        explicit_pages = parse_pages_arg(args.pages)
+        parsed_targets = [parse_target_arg(t) for t in (args.targets or [])]
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    work_items: List[Tuple[str, Optional[List[int]], bool]] = []
+    for doc_id, pages in parsed_targets:
+        work_items.append((doc_id, pages, False))
+
+    for doc_id in (args.doc_ids or []):
+        target_pages = explicit_pages if explicit_pages is not None else DEFAULT_DOC_PAGES.get(doc_id)
+        work_items.append((doc_id, target_pages, False))
+
+    for doc_id in (args.reextract_docs or []):
+        work_items.append((doc_id.strip(), None, True))
+
+    if not work_items:
+        work_items = [(doc_id, pages, False) for doc_id, pages in DEFAULT_DOC_PAGES.items()]
 
     extractor = BPSTableExtractor()
-    for doc_id in doc_ids:
-        target_pages = explicit_pages if explicit_pages is not None else DEFAULT_DOC_PAGES.get(doc_id)
+    for doc_id, target_pages, full_upsert in work_items:
         verify_publication(
             doc_id=doc_id,
             target_pages=target_pages,
             extractor=extractor,
             apply_changes=args.apply,
+            full_upsert=full_upsert,
         )
 
     print("=" * 88)
