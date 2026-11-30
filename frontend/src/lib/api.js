@@ -189,6 +189,18 @@ export async function getTableDetail(tableId) {
   return request(`/api/data/table/${encodeURIComponent(tableId)}`);
 }
 
+export async function getPublicationConversionPreview(docId) {
+  return request(`/api/data/publication/${encodeURIComponent(docId)}/conversion-preview`);
+}
+
+export function getPublicationPdfUrl(docId) {
+  return `/api/data/publication/${encodeURIComponent(docId)}/pdf`;
+}
+
+export function getTableCsvExportUrl(tableId) {
+  return `/api/data/table/${encodeURIComponent(tableId)}/export`;
+}
+
 // ==========================================
 // SYSTEM TELEMETRY & OBSERVABILITY API
 // ==========================================
