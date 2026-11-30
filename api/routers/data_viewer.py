@@ -3,13 +3,19 @@ Publication and Granular Statistical Data Explorer Router for BPS Demak.
 Serves interactive data grid, search/filter per kecamatan, and Proof of Data drawer.
 """
 import os
+import io
+import csv
+import math
 import hashlib
 import re
-from typing import Dict, Any, Optional, List
+from pathlib import Path
+from typing import Dict, Any, Optional, List, Tuple
 import json
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from loguru import logger
 from config.database import get_db_connection, get_db_cursor
+from config.settings import settings
 
 router = APIRouter(prefix="/api/data", tags=["Publication & Data Explorer"])
 
@@ -526,11 +532,123 @@ def get_statistical_tables(
         return {"success": False, "total": 0, "items": [], "error": str(ex)}
 
 
+def clean_column_headers(raw_headers: List[Any]) -> List[str]:
+    """Formats raw column names into human-readable labels while preserving exact column count."""
+    cleaned: List[str] = []
+    for idx, h in enumerate(raw_headers or []):
+        h_str = str(h or "").strip()
+        h_clean = re.sub(r"__+", " ", h_str).replace("_", " ")
+        h_clean = re.sub(r"\s+", " ", h_clean).strip()
+        cleaned.append(h_clean if h_clean else f"Kolom {idx + 1}")
+    return cleaned
+
+
+def format_indonesian_number(val: Any) -> Tuple[str, str]:
+    """
+    Formats a statistical cell value for human reading in Indonesian standard:
+    - Preserves 0 / 0.0 as ('0', 'ZERO')
+    - Preserves None / '-' / '...' / 'NA' as ('-', 'NIL') or ('...', 'NIL')
+    - Formats integers/floats with '.' thousand separator and ',' decimal separator
+    """
+    if val is None:
+        return ("-", "NIL")
+    if isinstance(val, bool):
+        return (str(val), "TEXT")
+    if isinstance(val, int):
+        if val == 0:
+            return ("0", "ZERO")
+        return (f"{val:,}".replace(",", "."), "NORMAL")
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return ("-", "NIL")
+        if val == 0.0:
+            return ("0", "ZERO")
+        if val.is_integer():
+            return (f"{int(val):,}".replace(",", "."), "NORMAL")
+        parts = f"{val:,.4f}".split(".")
+        int_part = parts[0].replace(",", ".")
+        dec_part = parts[1].rstrip("0") if len(parts) > 1 else ""
+        formatted = f"{int_part},{dec_part}" if dec_part else int_part
+        return (formatted, "NORMAL")
+
+    s = str(val).strip()
+    if s in ("", "-", "–", "—", "NA", "N/A", "na", "n/a"):
+        return ("-", "NIL")
+    if s in ("...", "…"):
+        return ("...", "NIL")
+    return (s, "TEXT")
+
+
+def _lookup_dict_cell(row_dict: Dict[str, Any], raw_col: Any, clean_col: str, col_idx: int) -> Any:
+    """Finds a cell value in a dict row using raw key, cleaned key, or case-insensitive fallback."""
+    raw_key = str(raw_col) if raw_col is not None else ""
+    if raw_key in row_dict:
+        return row_dict[raw_key]
+    if clean_col in row_dict:
+        return row_dict[clean_col]
+    lower_map = {str(k).strip().lower(): v for k, v in row_dict.items()}
+    if raw_key.strip().lower() in lower_map:
+        return lower_map[raw_key.strip().lower()]
+    if clean_col.lower() in lower_map:
+        return lower_map[clean_col.lower()]
+    values = list(row_dict.values())
+    if col_idx < len(values) and len(row_dict) > 0 and not raw_key:
+        return values[col_idx]
+    return None
+
+
+def normalize_table_rows(raw_headers: List[Any], raw_rows: List[Any]) -> List[Dict[str, Any]]:
+    """
+    Aligns dict or list rows strictly to raw_headers order and produces human-formatted cells.
+    Returns list of {"cells": [{"raw": Any, "display": str, "status": str}]}.
+    """
+    headers_list = list(raw_headers or [])
+    clean_headers = clean_column_headers(headers_list)
+    normalized: List[Dict[str, Any]] = []
+
+    for row in raw_rows or []:
+        cells: List[Dict[str, Any]] = []
+        if isinstance(row, dict):
+            if not headers_list:
+                headers_list = list(row.keys())
+                clean_headers = clean_column_headers(headers_list)
+            for idx, raw_col in enumerate(headers_list):
+                raw_val = _lookup_dict_cell(row, raw_col, clean_headers[idx], idx)
+                display, status = format_indonesian_number(raw_val)
+                cells.append({"raw": raw_val, "display": display, "status": status})
+        elif isinstance(row, (list, tuple)):
+            target_len = len(headers_list) if headers_list else len(row)
+            for idx in range(target_len):
+                raw_val = row[idx] if idx < len(row) else None
+                display, status = format_indonesian_number(raw_val)
+                cells.append({"raw": raw_val, "display": display, "status": status})
+        else:
+            display, status = format_indonesian_number(row)
+            cells.append({"raw": row, "display": display, "status": status})
+
+        normalized.append({"cells": cells})
+
+    return normalized
+
+
+def _sanitize_csv_cell(val: str) -> str:
+    """Prevents Excel formula injection while keeping valid negative numbers/dashes intact."""
+    if not val:
+        return ""
+    if val in ("-", "–", "—", "..."):
+        return val
+    if val[0] in ("=", "+", "@", "\t", "\r"):
+        return f"'{val}"
+    if val[0] == "-" and not re.match(r"^-\d", val):
+        return f"'{val}"
+    return val
+
+
 @router.get("/table/{table_id}")
 def get_table_detail(table_id: str) -> Dict[str, Any]:
     """
     Returns full granular table data for Proof of Data Drawer.
-    Includes headers, cell values with exact NIL vs 0 status, and natural language text.
+    Includes headers, aligned human-readable cells with exact NIL vs 0 status, and natural language text.
     """
     try:
         with get_db_cursor() as cur:
@@ -550,13 +668,12 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
 
             headers_json = row[9] if isinstance(row[9], list) else (json.loads(row[9]) if row[9] else [])
             raw_data_json = row[10] if isinstance(row[10], list) else (json.loads(row[10]) if row[10] else [])
+            if not headers_json and raw_data_json and isinstance(raw_data_json[0], dict):
+                headers_json = list(raw_data_json[0].keys())
 
-            # Format headers cleanly without ugly concatenated underscores
-            clean_headers = []
-            for h in headers_json:
-                h_str = str(h or "").strip()
-                h_clean = re.sub(r'__+', ' ', h_str).replace('_', ' ').strip()
-                clean_headers.append(h_clean if h_clean else "Kolom")
+            clean_headers = clean_column_headers(headers_json)
+            structured_rows = normalize_table_rows(headers_json, raw_data_json)
+            aligned_plain_rows = [[c["raw"] for c in r["cells"]] for r in structured_rows]
 
             # Fetch natural language representation from vector_chunks
             cur.execute(
@@ -570,6 +687,12 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
             )
             rep_row = cur.fetchone()
             representasi_teks = rep_row[0] if (rep_row and rep_row[0]) else f"Tabel Statistik: {row[2]} (Halaman {row[3]}, Tahun {row[4]}). Memuat {row[7]} baris data."
+            satuan_label = row[11] if (row[11] and row[11] != "N/A") else "tidak dicantumkan"
+            summary_text_human = (
+                f"Tabel ini memuat {len(structured_rows)} baris dan {len(clean_headers)} kolom data "
+                f"untuk wilayah {row[6] or 'Kabupaten Demak'} tahun {row[4] or '-'} "
+                f"(halaman {row[3] or '-'}, satuan: {satuan_label})."
+            )
 
             return {
                 "success": True,
@@ -584,7 +707,9 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
                     "row_count": row[7],
                     "column_count": row[8],
                     "headers": clean_headers,
-                    "rows": raw_data_json,
+                    "rows": aligned_plain_rows,
+                    "structured_rows": structured_rows,
+                    "summary_text_human": summary_text_human,
                     "representasi_teks": representasi_teks,
                     "satuan": row[11],
                     "sumber": row[12],
@@ -596,4 +721,55 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
         raise
     except Exception as ex:
         logger.error(f"[DataViewerRouter] Error fetching table detail '{table_id}': {ex}")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@router.get("/table/{table_id}/export")
+def export_table_csv(table_id: str) -> Response:
+    """
+    Exports a statistical table as UTF-8 BOM CSV ready to open cleanly in Microsoft Excel.
+    """
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """
+                SELECT table_id, doc_id, table_title, halaman, tahun, kecamatan AS daerah,
+                       jsonb_array_length(records) AS row_count, jsonb_array_length(kolom) AS column_count,
+                       kolom, records, satuan, sumber, catatan, created_at
+                FROM statistical_tables
+                WHERE table_id = %s
+                """,
+                (table_id,)
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Tabel '{table_id}' tidak ditemukan.")
+
+            headers_json = row[8] if isinstance(row[8], list) else (json.loads(row[8]) if row[8] else [])
+            raw_data_json = row[9] if isinstance(row[9], list) else (json.loads(row[9]) if row[9] else [])
+            if not headers_json and raw_data_json and isinstance(raw_data_json[0], dict):
+                headers_json = list(raw_data_json[0].keys())
+
+            clean_headers = clean_column_headers(headers_json)
+            structured_rows = normalize_table_rows(headers_json, raw_data_json)
+
+            buf = io.StringIO()
+            writer = csv.writer(buf, delimiter=";", quoting=csv.QUOTE_MINIMAL)
+            writer.writerow([_sanitize_csv_cell(h) for h in clean_headers])
+            for s_row in structured_rows:
+                writer.writerow([_sanitize_csv_cell(c["display"]) for c in s_row["cells"]])
+
+            csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+            safe_slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(row[2] or table_id))[:60].strip("_") or "tabel_bps"
+            filename = f"{safe_slug}.csv"
+
+            return Response(
+                content=csv_bytes,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+            )
+    except HTTPException:
+        raise
+    except Exception as ex:
+        logger.error(f"[DataViewerRouter] Error exporting CSV for '{table_id}': {ex}")
         raise HTTPException(status_code=500, detail=str(ex))
