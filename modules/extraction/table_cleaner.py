@@ -38,6 +38,50 @@ class StatisticalCell:
 class TableCleaner:
     """Specialized data cleaner for BPS complex statistical tables."""
 
+    _GLUED_PREPOSITION_STEMS = (
+        "pengeluaran|pendapatan|pertumbuhan|penduduk|konsumsi|produksi|"
+        "jumlah|luas|nilai|biaya|harga|rata|kapita|indeks|angka|tingkat|"
+        "persentase|rasio|proporsi|kapasitas|kebutuhan|penerimaan|belanja|"
+        "alokasi|realisasi|potensi|volume|berat|panjang|jarak|waktu|umur|"
+        "usia|tahun|bulan|hari|jam|orang|jiwa|rumah|kepala|keluarga|desa|"
+        "kecamatan|kabupaten|laki|perempuan|maksimum|minimum"
+    )
+    _NUMERIC_TOKEN_RE = re.compile(r"^-?\d+(?:[\.,]\d+)*(?:\*|r)?$")
+    _YEAR_TOKEN_RE = re.compile(r"^(?:19\d{2}|20\d{2}|2100)$")
+    _COL_INDEX_TOKEN_RE = re.compile(r"^\(\d+\)$")
+
+    @classmethod
+    def normalize_merged_words(cls, text: str) -> str:
+        """
+        Splits camelCase/PascalCase merges, digit-to-word merges, and glued prepositions
+        while preserving all-caps acronyms (IPG, PDRB, BPS) and units (km2, m2).
+        """
+        if text is None:
+            return ""
+        s = str(text)
+        if not s.strip():
+            return ""
+
+        # Split digit immediately followed by TitleCase/Uppercase word (e.g. '2.1Batas' -> '2.1 Batas')
+        s = re.sub(r"(?<=\d)(?=[A-Z])", " ", s)
+        # Split camelCase/PascalCase merges (e.g. 'BatasMinimum' -> 'Batas Minimum', 'danMaksimum' -> 'dan Maksimum')
+        s = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", s)
+        # Split acronym followed by TitleCase word (e.g. 'BPSDemak' -> 'BPS Demak')
+        s = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", s)
+        # Split common glued Indonesian prepositions after known statistical stems or TitleCase '-an' words
+        s = re.sub(
+            rf"\b({cls._GLUED_PREPOSITION_STEMS})(per|dan|atau|dari|untuk|menurut)\b",
+            r"\1 \2",
+            s,
+            flags=re.IGNORECASE,
+        )
+        s = re.sub(
+            r"\b([A-Z][a-z]{4,}an)(per|dan|atau|dari|untuk|menurut)\b",
+            r"\1 \2",
+            s,
+        )
+        return re.sub(r"\s+", " ", s).strip()
+
     @staticmethod
     def is_watermark_noise(s: str) -> bool:
         """Identifies if a string is solely BPS watermark debris (e.g. 'https://...', 'o g .', 's p', 'b .')."""
@@ -90,18 +134,57 @@ class TableCleaner:
         s = re.sub(r"\bd_i__o_g\b", "", s, flags=re.IGNORECASE).strip()
 
         # 4. Strip stray short noise letters prefixing a number: e.g. 'i . 82,3' -> '82,3', '. s p18,0' -> '18,0'
-        m_pref = re.match(r"^[a-zA-Z\.\s/:]{1,6}\s*(-?\d+[\d\.,]*)$", s)
-        if m_pref:
-            s = m_pref.group(1).strip()
+        #    Preserve standard units and education levels (e.g. 'km2', 'm2', 'S1', 'D3')
+        if s.lower() not in {"km2", "m2", "cm2", "mm2", "km3", "m3", "cm3", "s1", "s2", "s3", "d1", "d2", "d3", "d4", "co2"}:
+            m_pref = re.match(r"^[a-zA-Z\.\s/:]{1,6}\s*(-?\d+[\d\.,]*)$", s)
+            if m_pref:
+                s = m_pref.group(1).strip()
 
         # 5. Strip stray short noise letters suffixing a number: e.g. '82,3 o g .' -> '82,3'
         m_suff = re.match(r"^(-?\d+[\d\.,]*)\s*[a-zA-Z\.\s/:]{1,6}$", s)
         if m_suff:
             last_tok = s.split()[-1] if " " in s else ""
-            if last_tok.lower() not in {"kg", "ton", "ha", "km", "m", "th"}:
+            if last_tok.lower() not in {"kg", "ton", "ha", "km", "m", "th", "r"}:
                 s = m_suff.group(1).strip()
 
-        return re.sub(r"\s+", " ", s).strip()
+        s = re.sub(r"\s+", " ", s).strip()
+        return cls.normalize_merged_words(s)
+
+    @classmethod
+    def _is_column_index_row(cls, cleaned_row: List[str]) -> bool:
+        tokens = [tok for c in cleaned_row if c for tok in c.split()]
+        return bool(tokens) and all(cls._COL_INDEX_TOKEN_RE.match(tok) for tok in tokens)
+
+    @classmethod
+    def _is_year_header_row(cls, cleaned_row: List[str]) -> bool:
+        non_empty = [c.strip() for c in cleaned_row if c and c.strip()]
+        if not non_empty:
+            return False
+        all_tokens = [tok for c in non_empty for tok in c.split()]
+        if all_tokens and all(cls._YEAR_TOKEN_RE.match(tok) for tok in all_tokens):
+            return True
+        first_cell = cleaned_row[0].strip().lower() if cleaned_row else ""
+        if first_cell in {"tahun", "year", "periode", ""}:
+            rest_tokens = [tok for c in cleaned_row[1:] if c for tok in c.split()]
+            if rest_tokens and all(cls._YEAR_TOKEN_RE.match(tok) for tok in rest_tokens):
+                return True
+        return False
+
+    @classmethod
+    def _has_multi_number_cell(cls, cleaned_row: List[str]) -> bool:
+        for cell in cleaned_row:
+            if not cell:
+                continue
+            tokens = cell.split()
+            if len(tokens) < 2:
+                continue
+            num_count = sum(1 for t in tokens if cls._NUMERIC_TOKEN_RE.match(t))
+            if num_count >= 2 and all(
+                cls._NUMERIC_TOKEN_RE.match(t) or t in ("-", "–", "—", "...", "…")
+                for t in tokens
+            ):
+                return True
+        return False
 
     @classmethod
     def detect_header_rows(cls, raw_matrix: List[List[Any]], max_scan: int = 4) -> int:
@@ -117,12 +200,19 @@ class TableCleaner:
         for r_idx in range(1, num_scan):
             row = raw_matrix[r_idx]
             cleaned_row = [cls.clean_cell_text(c) for c in row]
-            
+
+            if cls._is_column_index_row(cleaned_row) or cls._is_year_header_row(cleaned_row):
+                header_depth = r_idx + 1
+                continue
+
+            if cls._has_multi_number_cell(cleaned_row):
+                break
+
             num_numeric = sum(
-                1 for c in cleaned_row 
-                if re.match(r"^[\d\.,\-]+$", c) and len(c) > 0 and c != "-"
+                1 for c in cleaned_row
+                if c and (cls._NUMERIC_TOKEN_RE.match(c) or c in ("-", "–", "—", "...", "…"))
             )
-            
+
             non_empty_count = sum(1 for c in cleaned_row if len(c) > 0)
             if non_empty_count > 0 and (num_numeric / non_empty_count) >= 0.5:
                 break
@@ -357,12 +447,30 @@ class TableCleaner:
         return cell.raw_value
 
     @classmethod
+    def _is_watermark_fragment_cell(cls, val: Any) -> bool:
+        """Checks whether a cell value is a watermark fragment such as 'd i', 'o g', 's p b', or '. b a'."""
+        if val is None or pd.isna(val):
+            return False
+        s_val = str(val).strip()
+        if not s_val:
+            return False
+        if cls.is_watermark_noise(s_val):
+            return True
+        tokens = [t for t in re.split(r"\s+", s_val) if t]
+        alpha_tokens = [re.sub(r"[^a-zA-Z]", "", t) for t in tokens]
+        alpha_tokens = [t for t in alpha_tokens if t]
+        if len(alpha_tokens) >= 2 and all(len(t) == 1 for t in alpha_tokens):
+            return True
+        return False
+
+    @classmethod
     def is_valid_statistical_table(cls, df: pd.DataFrame, title: str = "") -> bool:
         """
         Strict gatekeeper to ensure extracted matrix is a genuine BPS statistical table:
         1. Must have at least 2 rows and at least 2 columns.
-        2. Title must not be a glossary definition (adalah, merupakan, etc.) or TOC entry.
-        3. At least 35% of data cells must contain valid numbers or statistical symbols.
+        2. Title must not be a glossary definition, TOC entry, or generic 'Tabel Statistik' without a table number.
+        3. Rejects matrices dominated (>=50%) by watermark fragments.
+        4. Requires at least 2 real numeric/statistical rows and >= 35% statistical cell density.
         """
         if df is None or df.empty:
             return False
@@ -370,6 +478,9 @@ class TableCleaner:
             return False
 
         t = (title or "").strip()
+        # Reject generic 'Tabel Statistik' / 'Table ...' without a table number
+        if re.match(r"^(tabel|table)\b", t, re.IGNORECASE) and not re.match(r"^(tabel|table)\s*\d", t, re.IGNORECASE):
+            return False
         # Reject glossary definitions
         if re.search(r"\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\b", t, re.IGNORECASE):
             return False
@@ -380,14 +491,20 @@ class TableCleaner:
         if re.search(r"^(daftar\s+(tabel|gambar|isi)|tim\s+penyusun|kata\s+pengantar|sistematika|bab\s+[\dIVXLCDM]+)", t, re.IGNORECASE):
             return False
 
-        # Calculate numerical and statistical density in data cells
         total_cells = 0
+        watermark_cells = 0
         valid_stat_cells = 0
-        for col in df.columns:
-            for val in df[col]:
-                if val is None or pd.isna(val) or val == "":
+        stat_rows = 0
+
+        for row in df.itertuples(index=False, name=None):
+            row_has_stat = False
+            for val in row:
+                if val is None or pd.isna(val) or str(val).strip() == "":
                     continue
                 total_cells += 1
+                if cls._is_watermark_fragment_cell(val):
+                    watermark_cells += 1
+                    continue
                 cell = cls.parse_statistical_cell(val)
                 if cell.normalized_value is not None or cell.value_status in (
                     ValueStatus.NIL, ValueStatus.NEGLIGIBLE, ValueStatus.ZERO,
@@ -395,8 +512,15 @@ class TableCleaner:
                     ValueStatus.PROVISIONAL, ValueStatus.REVISED
                 ):
                     valid_stat_cells += 1
+                    row_has_stat = True
+            if row_has_stat:
+                stat_rows += 1
 
         if total_cells == 0:
+            return False
+        if (watermark_cells / total_cells) >= 0.5:
+            return False
+        if stat_rows < 2:
             return False
         ratio = valid_stat_cells / total_cells
         return ratio >= 0.35
