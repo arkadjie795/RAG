@@ -17,6 +17,10 @@ from api.routers.data_viewer import (
     normalize_table_rows,
     strip_rag_narrative_prefix,
     resolve_safe_publication_pdf_path,
+    is_valid_statistical_table,
+    is_watermark_garbage_table,
+    detect_merged_column_warning,
+    _valid_table_sql,
 )
 
 client = TestClient(app)
@@ -280,6 +284,158 @@ class TestDataViewerHumanReadable(unittest.TestCase):
                 self.assertEqual(resp.headers["content-type"], "application/pdf")
                 self.assertIn("inline", resp.headers.get("content-disposition", ""))
                 self.assertTrue(resp.content.startswith(b"%PDF-1.4"))
+
+    def test_rejects_generic_tabel_statistik_and_watermark_cells(self):
+        self.assertFalse(
+            is_valid_statistical_table(
+                "Tabel Statistik",
+                cols=["Kolom 1", "d i"],
+                records=[{"Kolom 1": "s p b", "d i": "o g"}],
+            )
+        )
+        # Generic title alone without digit after Tabel must also be rejected
+        self.assertFalse(is_valid_statistical_table("Tabel Statistik"))
+        # Watermark garbage cells must be rejected even if title has a number
+        self.assertFalse(
+            is_valid_statistical_table(
+                "Tabel 1.1 Sampah Watermark",
+                cols=["Kolom 1", ". b a"],
+                records=[{"Kolom 1": "k k", ". b a": "a m e"}],
+            )
+        )
+        # High density (>=60%) 1-2 char non-numeric tokens and zero real numbers
+        self.assertTrue(
+            is_watermark_garbage_table(
+                cols=["Kolom 1", "Kolom 2"],
+                records=[{"Kolom 1": "x y", "Kolom 2": "z q"}],
+            )
+        )
+
+    def test_keeps_legit_short_code_tables_with_numbers(self):
+        self.assertTrue(
+            is_valid_statistical_table(
+                "Tabel 4.1 Jumlah Siswa Menurut Jenjang",
+                cols=["Jenjang", "L", "P"],
+                records=[{"Jenjang": "SD", "L": 1240, "P": 1190}],
+            )
+        )
+        # Legitimate table with NIL ('-') dashes must not be mistaken for watermark tokens
+        self.assertFalse(
+            is_watermark_garbage_table(
+                cols=["Kecamatan", "Banjir", "Longsor"],
+                records=[{"Kecamatan": "Sayung", "Banjir": "-", "Longsor": "-"}],
+            )
+        )
+
+    def test_detect_merged_column_warning(self):
+        warning = detect_merged_column_warning(
+            [{"Kecamatan": "Demak", "Nilai": "18 18 0 0"}]
+        )
+        self.assertIsNotNone(warning)
+        self.assertTrue(len(warning.strip()) > 0)
+
+        clean_warning = detect_merged_column_warning(
+            [{"Kecamatan": "Demak", "Nilai": 18}, {"Kecamatan": "Sayung", "Nilai": "18"}]
+        )
+        self.assertIsNone(clean_warning)
+
+    def test_quality_warning_surfaced_in_table_detail_and_conversion_preview(self):
+        # /api/data/table/{table_id} with merged numeric cells
+        mock_cur = MagicMock()
+        mock_cur.fetchone.side_effect = [
+            (
+                "pub1_t9",
+                "pub1",
+                "Tabel 2.1 Jumlah Sekolah",
+                15,
+                "2024",
+                "Umum",
+                "Kabupaten Demak",
+                1,
+                2,
+                ["Kecamatan", "Gabungan"],
+                [{"Kecamatan": "Mranggen", "Gabungan": "18 18 0 0"}],
+                "Unit",
+                "BPS Demak",
+                "",
+                None,
+                "",
+            ),
+            ("Representasi teks",),
+        ]
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = mock_cur
+        mock_ctx.__exit__.return_value = False
+
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
+            resp = client.get("/api/data/table/pub1_t9")
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.json()["data"]
+            self.assertIsNotNone(payload["quality_warning"])
+            self.assertIn("tergabung", payload["quality_warning"].lower())
+
+        # /api/data/publication/{doc_id}/conversion-preview surfaces quality_warning
+        mock_cur_prev = MagicMock()
+        mock_cur_prev.fetchone.return_value = (
+            "pub1", "Demak Dalam Angka 2024", "2024-02-28", "Statistik Umum", 1, 5, ""
+        )
+        mock_cur_prev.fetchall.side_effect = [
+            [],
+            [
+                ("pub1_t9", "Tabel 2.1 Jumlah Sekolah", 15, "2024", "Kabupaten Demak", 1, 2, "Unit", "BPS", ["Kecamatan", "Gabungan"], [{"Kecamatan": "Mranggen", "Gabungan": "18 18 0 0"}]),
+            ],
+        ]
+        mock_ctx_prev = MagicMock()
+        mock_ctx_prev.__enter__.return_value = mock_cur_prev
+        mock_ctx_prev.__exit__.return_value = False
+
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_prev):
+            resp = client.get("/api/data/publication/pub1/conversion-preview")
+            self.assertEqual(resp.status_code, 200)
+            tables = resp.json()["tables"]
+            self.assertEqual(len(tables), 1)
+            self.assertIsNotNone(tables[0]["quality_warning"])
+
+    def test_valid_table_sql_consistent_across_endpoints(self):
+        sql_no_alias = _valid_table_sql()
+        sql_st_alias = _valid_table_sql("st")
+        self.assertIn("table_title", sql_no_alias)
+        self.assertIn("st.table_title", sql_st_alias)
+        self.assertIn(r"^(tabel|table)\s+\d", sql_no_alias)
+        self.assertIn("tabel\\s+statistik", sql_no_alias)
+
+        # Verify /publications, /verify, and /tables embed the unified predicate
+        mock_cur_pubs = MagicMock()
+        mock_cur_pubs.fetchone.side_effect = [(0,), (0,)]
+        mock_cur_pubs.fetchall.return_value = []
+        mock_ctx_pubs = MagicMock()
+        mock_ctx_pubs.__enter__.return_value = mock_cur_pubs
+        mock_ctx_pubs.__exit__.return_value = False
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_pubs):
+            client.get("/api/data/publications")
+            pubs_sql = " ".join(c[0][0] for c in mock_cur_pubs.execute.call_args_list)
+            self.assertIn(sql_no_alias.strip(), pubs_sql)
+
+        mock_cur_ver = MagicMock()
+        mock_cur_ver.fetchone.return_value = ("pub1", "Demak Dalam Angka", "2025", "Umum", "", 0, "", "completed", "completed", "", 0, 0, None)
+        mock_ctx_ver = MagicMock()
+        mock_ctx_ver.__enter__.return_value = mock_cur_ver
+        mock_ctx_ver.__exit__.return_value = False
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_ver):
+            client.get("/api/data/publication/pub1/verify")
+            ver_sql = mock_cur_ver.execute.call_args_list[0][0][0]
+            self.assertIn(sql_no_alias.strip(), ver_sql)
+
+        mock_cur_tbl = MagicMock()
+        mock_cur_tbl.fetchone.return_value = (0,)
+        mock_cur_tbl.fetchall.return_value = []
+        mock_ctx_tbl = MagicMock()
+        mock_ctx_tbl.__enter__.return_value = mock_cur_tbl
+        mock_ctx_tbl.__exit__.return_value = False
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_tbl):
+            client.get("/api/data/tables")
+            tbl_sql = mock_cur_tbl.execute.call_args_list[0][0][0]
+            self.assertIn(sql_st_alias.strip(), tbl_sql)
 
 
 if __name__ == "__main__":

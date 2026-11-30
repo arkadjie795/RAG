@@ -49,6 +49,139 @@ def detect_daerah_from_title(title: str) -> str:
         return "Kecamatan Demak"
     return "Kabupaten Demak"
 
+_WATERMARK_TOKENS = frozenset({
+    "d i", "o g", "s p b", ". b a", "k k", "a m e", ". o", "g ."
+})
+_NIL_CELL_MARKERS = frozenset({"-", "–", "—", "...", "…", "na", "n/a"})
+_NUMERIC_TOKEN_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)*%?$")
+_MERGED_CELL_TOKEN_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)?%?$")
+_PLACEHOLDER_COL_RE = re.compile(r"^kolom\s*\d+$", re.IGNORECASE)
+
+
+def _iter_record_cells(records: Optional[List[Any]]):
+    """Yields individual cell values from dict, list/tuple, or scalar record rows."""
+    for row in records or []:
+        if isinstance(row, dict):
+            for val in row.values():
+                yield val
+        elif isinstance(row, (list, tuple)):
+            for val in row:
+                yield val
+        else:
+            yield row
+
+
+def _is_real_statistical_number(val: Any) -> bool:
+    """Returns True if val represents a genuine numeric value (including 0 and merged numbers)."""
+    if val is None or isinstance(val, bool):
+        return False
+    if isinstance(val, int):
+        return True
+    if isinstance(val, float):
+        return not (math.isnan(val) or math.isinf(val))
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return False
+        if _NUMERIC_TOKEN_RE.match(s):
+            return True
+        parts = s.split()
+        if len(parts) >= 2 and all(_NUMERIC_TOKEN_RE.match(p) or p.lower() in _NIL_CELL_MARKERS for p in parts):
+            return any(_NUMERIC_TOKEN_RE.match(p) for p in parts)
+    return False
+
+
+def is_watermark_garbage_table(
+    cols: Optional[List[Any]],
+    records: Optional[List[Any]],
+) -> bool:
+    """
+    Detects tables produced from BPS diagonal PDF watermark fragments ('d i', 'o g', 's p b', etc.)
+    or tables dominated (>=60%) by 1-2 char non-numeric fragments with zero real statistical numbers.
+    """
+    col_list = list(cols or [])
+    cells = list(_iter_record_cells(records))
+    if not col_list and not cells:
+        return False
+
+    for val in col_list + cells:
+        if val is None:
+            continue
+        norm = re.sub(r"\s+", " ", str(val).strip().lower())
+        if norm in _WATERMARK_TOKENS:
+            return True
+
+    if any(_is_real_statistical_number(cell) for cell in cells):
+        return False
+
+    total_tokens = 0
+    short_non_numeric = 0
+    inspect_values = [
+        c for c in col_list
+        if c is not None and not _PLACEHOLDER_COL_RE.match(str(c).strip())
+    ] + cells
+
+    for val in inspect_values:
+        if val is None or isinstance(val, bool):
+            continue
+        for tok in str(val).strip().split():
+            if not tok or tok.lower() in _NIL_CELL_MARKERS:
+                continue
+            total_tokens += 1
+            if not _NUMERIC_TOKEN_RE.match(tok) and 1 <= len(tok) <= 2:
+                short_non_numeric += 1
+
+    return total_tokens > 0 and (short_non_numeric / total_tokens) >= 0.60
+
+
+def detect_merged_column_warning(records: Optional[List[Any]]) -> Optional[str]:
+    """
+    Returns a human-readable quality warning if any cell contains 3+ space-separated numbers
+    (e.g. '18 18 0 0'), indicating merged columns from legacy PDF extraction.
+    """
+    for cell in _iter_record_cells(records):
+        if not isinstance(cell, str):
+            continue
+        parts = cell.strip().split()
+        if len(parts) < 3:
+            continue
+        if all(_MERGED_CELL_TOKEN_RE.match(p) or p.lower() in _NIL_CELL_MARKERS for p in parts):
+            num_count = sum(1 for p in parts if _MERGED_CELL_TOKEN_RE.match(p))
+            if num_count >= 3:
+                return (
+                    "Terindikasi kolom tergabung dari ekstraksi PDF lama "
+                    "(beberapa nilai angka berada dalam satu sel). "
+                    "Gunakan tombol 'Lihat PDF Asli' untuk verifikasi."
+                )
+    return None
+
+
+def _valid_table_sql(alias: str = "") -> str:
+    """
+    Single SQL predicate enforcing consistent valid statistical table filtering across all endpoints.
+    Requires 'Tabel/Table <digit>' or clean statistical indicator prefix, and rejects generic
+    'Tabel Statistik', TOC leader dots, preambles, and narrative fragments.
+    """
+    prefix = f"{alias.strip().rstrip('.')}." if alias and alias.strip() else ""
+    col = f"{prefix}table_title"
+    return (
+        f"({col} IS NOT NULL "
+        f"AND LENGTH(TRIM({col})) >= 5 "
+        f"AND TRIM({col}) !~ '^[a-z]' "
+        f"AND TRIM({col}) !~ '[\\-\\,\\/]$' "
+        f"AND TRIM({col}) !~* '\\y(yaitu|sebagai|adalah|bahwa|sehingga|namun|dengan|untuk|yang)\\s*$' "
+        f"AND {col} !~* '\\y(adalah|merupakan|yaitu|diartikan|didefinisikan)\\y' "
+        f"AND {col} !~ '\\.{{3,}}' "
+        f"AND TRIM({col}) !~* '^(assalamu|bupati|halaman|daftar|bab\\s+[ivxlcdm]+|kata\\s+pengantar|puji\\s+syukur|issn|undang-undang|gambar\\s+\\d+|tim\\s+penyusun|berakhlak)' "
+        f"AND TRIM({col}) !~* '^\\d+\\.\\d+\\.?\\s*(latar|maksud|tujuan|metodologi|ruang\\s+lingkup|sistematika|kesimpulan|saran)' "
+        f"AND {col} !~* '(badan pusat statistik|sistematika penulisan|tim penyusun|berakhlak)' "
+        f"AND TRIM({col}) !~* '^tabel\\s+statistik$' "
+        f"AND (TRIM({col}) ~* '^(tabel|table)\\s+\\d' "
+        f"OR (TRIM({col}) ~* '^(jumlah|luas|banyaknya|persentase|produksi|populasi|rata-rata|distribusi|indikator|perkembangan|proyeksi)\\s+' "
+        f"AND {col} !~* '[a-zA-Z]\\.\\s+[a-zA-Z]')))"
+    )
+
+
 def is_valid_statistical_table(
     title: str, 
     row_count: int = 1, 
@@ -57,12 +190,16 @@ def is_valid_statistical_table(
     records: Optional[List[Any]] = None
 ) -> bool:
     """
-    Validates whether a table record is a real statistical table or a false-positive narrative fragment.
-    Filters out prose sentences, headings, glossaries, and tables of contents accidentally parsed by OCR.
+    Validates whether a table record is a real statistical table or a false-positive narrative/watermark fragment.
+    Filters out prose sentences, headings, glossaries, TOC fragments, generic 'Tabel Statistik', and watermark tables.
     """
     if not title or len(title.strip()) < 5:
         return False
     s = title.strip()
+
+    # 0. Reject generic 'Tabel Statistik' placeholder
+    if re.match(r'^tabel\s+statistik$', s, re.IGNORECASE):
+        return False
 
     # 1. Reject sentence fragments starting with lowercase
     if s[0].islower():
@@ -107,9 +244,13 @@ def is_valid_statistical_table(
         if 'daftar_tabel' in cols_str:
             return False
 
+    # 6b. Reject BPS diagonal watermark garbage tables
+    if is_watermark_garbage_table(cols, records):
+        return False
+
     # 7. Positive match: Standard official BPS table numbering (Tabel 1, Table 2.1, 3.15.)
-    # Strictly requires 'Tabel' or 'Table'. Bare numbers like "10. " are REJECTED!
-    if re.search(r'^(tabel|table)\s+[\d\.]*', s, re.IGNORECASE):
+    # Strictly requires 'Tabel' or 'Table' followed by a digit.
+    if re.search(r'^(tabel|table)\s+\d', s, re.IGNORECASE):
         return True
 
     # Positive match 2: Clean statistical titles without sentence punctuation in middle
@@ -165,6 +306,8 @@ def get_publications_list(
 
             where_sql = " AND ".join(where_clauses)
 
+            valid_table_cond = _valid_table_sql()
+
             # CTE for deduplicated publications (unifies slug and hex duplicate rows)
             cte_sql = f"""
                 WITH ranked_pubs AS (
@@ -192,14 +335,8 @@ def get_publications_list(
                         ) as rn
                     FROM publications p
                     LEFT JOIN (
-                        SELECT doc_id, COUNT(*) AS t_count
+                        SELECT doc_id, COUNT(*) FILTER (WHERE {valid_table_cond}) AS t_count
                         FROM statistical_tables
-                        WHERE table_title ~* '^(tabel|table)\\s+[\\d\\.]*'
-                          AND table_title !~* '\\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\\b'
-                          AND table_title !~ '\\.{3,}'
-                          AND table_title !~* '^(assalamu|bupati|halaman|daftar|bab|kata\\s+pengantar|puji\\s+syukur|tim\\s+penyusun|gambar|berakhlak)'
-                          AND table_title !~ '[\\-\\,\\/]$'
-                          AND table_title !~ '^[a-z]'
                         GROUP BY doc_id
                     ) s ON p.publication_id = s.doc_id
                     WHERE {where_sql}
@@ -211,14 +348,9 @@ def get_publications_list(
             total = cur.fetchone()[0]
 
             # Overall total valid tables across the database
-            cur.execute("""
+            cur.execute(f"""
                 SELECT COUNT(*) FROM statistical_tables
-                WHERE table_title ~* '^(tabel|table)\\s+[\\d\\.]*'
-                  AND table_title !~* '\\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\\b'
-                  AND table_title !~ '\\.{3,}'
-                  AND table_title !~* '^(assalamu|bupati|halaman|daftar|bab|kata\\s+pengantar|puji\\s+syukur|tim\\s+penyusun|gambar|berakhlak)'
-                  AND table_title !~ '[\\-\\,\\/]$'
-                  AND table_title !~ '^[a-z]';
+                WHERE {valid_table_cond};
             """)
             total_tables_overall = cur.fetchone()[0]
 
@@ -290,12 +422,12 @@ def get_publication_tables(doc_id: str) -> Dict[str, Any]:
     """
     try:
         with get_db_cursor() as cur:
-            cur.execute("""
+            cur.execute(f"""
                 SELECT table_id, doc_id, table_title, halaman, tahun, kecamatan,
                        jsonb_array_length(records) AS row_count, jsonb_array_length(kolom) AS column_count,
                        satuan, sumber, created_at, kolom, records
                 FROM statistical_tables
-                WHERE doc_id = %s
+                WHERE doc_id = %s AND {_valid_table_sql()}
                 ORDER BY halaman ASC, table_id ASC;
             """, (doc_id,))
             rows = cur.fetchall()
@@ -340,7 +472,7 @@ def verify_publication(doc_id: str) -> Dict[str, Any]:
     """
     try:
         with get_db_cursor() as cur:
-            cur.execute("""
+            cur.execute(f"""
                 SELECT 
                     p.publication_id, p.title, p.release_date, p.category, 
                     p.local_file_path, p.file_size_bytes, p.checksum_sha256,
@@ -349,14 +481,8 @@ def verify_publication(doc_id: str) -> Dict[str, Any]:
                     p.total_chunks_indexed, p.created_at
                 FROM publications p
                 LEFT JOIN (
-                    SELECT doc_id, COUNT(*) AS t_count
+                    SELECT doc_id, COUNT(*) FILTER (WHERE {_valid_table_sql()}) AS t_count
                     FROM statistical_tables
-                    WHERE table_title ~* '^(tabel|table)\\s+[\\d\\.]*'
-                      AND table_title !~* '\\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\\b'
-                      AND table_title !~ '\\.{3,}'
-                      AND table_title !~* '^(assalamu|bupati|halaman|daftar|bab|kata\\s+pengantar|puji\\s+syukur|tim\\s+penyusun|gambar|berakhlak)'
-                      AND table_title !~ '[\\-\\,\\/]$'
-                      AND table_title !~ '^[a-z]'
                     GROUP BY doc_id
                 ) s ON p.publication_id = s.doc_id
                 WHERE p.publication_id = %s
@@ -519,12 +645,12 @@ def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
 
             # 2. Fetch extracted statistical tables with 5-row human-formatted preview
             cur.execute(
-                """
+                f"""
                 SELECT table_id, table_title, halaman, tahun, kecamatan,
                        jsonb_array_length(records) AS row_count, jsonb_array_length(kolom) AS column_count,
                        satuan, sumber, kolom, records
                 FROM statistical_tables
-                WHERE doc_id = %s
+                WHERE doc_id = %s AND {_valid_table_sql()}
                 ORDER BY halaman ASC, table_id ASC
                 """,
                 (doc_id,),
@@ -541,6 +667,7 @@ def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
                     headers_json = list(raw_data_json[0].keys())
                 clean_headers = clean_column_headers(headers_json)
                 preview_structured = normalize_table_rows(headers_json, raw_data_json[:5])
+                quality_warning = detect_merged_column_warning(raw_data_json)
                 tables.append({
                     "table_id": t_row[0],
                     "judul_tabel": title,
@@ -553,6 +680,7 @@ def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
                     "sumber": t_row[8] or "BPS Kabupaten Demak",
                     "headers": clean_headers,
                     "preview_rows": preview_structured,
+                    "quality_warning": quality_warning,
                 })
 
             return {
@@ -691,25 +819,8 @@ def get_statistical_tables(
                 where_clauses.append("st.doc_id = %s")
                 params.append(clean_doc_id)
 
-            # Exclude false-positive narrative text paragraphs that were accidentally parsed
-            where_clauses.append("""
-                (
-                    st.table_title !~ '^[a-z]'
-                    AND st.table_title !~ '[\\-\\,\\/]$'
-                    AND st.table_title !~ '\\.{3,}'
-                    AND st.table_title !~* '\\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\\b'
-                    AND st.table_title !~* '^(assalamu|bupati|halaman|daftar|bab\\s+[ivxlcdm]+|kata\\s+pengantar|puji\\s+syukur|issn|undang-undang|gambar\\s+\\d+|tim\\s+penyusun|berakhlak)'
-                    AND st.table_title !~* '^\\d+\\.\\d+\\.?\\s*(latar|maksud|tujuan|metodologi|ruang\\s+lingkup|sistematika|kesimpulan|saran)'
-                    AND st.table_title !~* 'badan pusat statistik'
-                    AND (
-                        st.table_title ~* '^(tabel|table)\\s+[\\d\\.]*'
-                        OR (
-                            st.table_title ~* '^(jumlah|luas|banyaknya|persentase|produksi|populasi|rata-rata|distribusi|indikator|perkembangan|proyeksi)\\s+'
-                            AND st.table_title !~* '[a-zA-Z]\\.\\s+[a-zA-Z]'
-                        )
-                    )
-                )
-            """)
+            # Exclude false-positive narrative text paragraphs and generic watermark placeholders
+            where_clauses.append(_valid_table_sql("st"))
 
             where_sql = " AND ".join(where_clauses)
 
@@ -915,6 +1026,7 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
             clean_headers = clean_column_headers(headers_json)
             structured_rows = normalize_table_rows(headers_json, raw_data_json)
             aligned_plain_rows = [[c["raw"] for c in r["cells"]] for r in structured_rows]
+            quality_warning = detect_merged_column_warning(raw_data_json)
 
             # Fetch natural language representation from vector_chunks
             cur.execute(
@@ -956,7 +1068,8 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
                     "sumber": row[12],
                     "catatan": row[13],
                     "created_at": row[14].isoformat() if row[14] else None,
-                    "pdf_url": row[15] if len(row) > 15 and row[15] else ""
+                    "pdf_url": row[15] if len(row) > 15 and row[15] else "",
+                    "quality_warning": quality_warning,
                 }
             }
     except HTTPException:
