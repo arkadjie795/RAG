@@ -895,11 +895,15 @@ def clean_column_headers(raw_headers: List[Any]) -> List[str]:
     return cleaned
 
 
-def format_indonesian_number(val: Any) -> Tuple[str, str]:
+_YEAR_HEADER_RE = re.compile(r"\b(tahun|thn|year|periode)\b", re.IGNORECASE)
+
+
+def format_indonesian_number(val: Any, is_year_col: bool = False) -> Tuple[str, str]:
     """
     Formats a statistical cell value for human reading in Indonesian standard:
     - Preserves 0 / 0.0 as ('0', 'ZERO')
     - Preserves None / '-' / '...' / 'NA' as ('-', 'NIL') or ('...', 'NIL')
+    - Preserves 4-digit years (1900..2100) without thousand separators when is_year_col=True
     - Formats integers/floats with '.' thousand separator and ',' decimal separator
     """
     if val is None:
@@ -909,6 +913,8 @@ def format_indonesian_number(val: Any) -> Tuple[str, str]:
     if isinstance(val, int):
         if val == 0:
             return ("0", "ZERO")
+        if is_year_col and 1900 <= val <= 2100:
+            return (str(int(val)), "NORMAL")
         return (f"{val:,}".replace(",", "."), "NORMAL")
     if isinstance(val, float):
         if math.isnan(val) or math.isinf(val):
@@ -916,6 +922,8 @@ def format_indonesian_number(val: Any) -> Tuple[str, str]:
         if val == 0.0:
             return ("0", "ZERO")
         if val.is_integer():
+            if is_year_col and 1900 <= val <= 2100:
+                return (str(int(val)), "NORMAL")
             return (f"{int(val):,}".replace(",", "."), "NORMAL")
         parts = f"{val:,.4f}".split(".")
         int_part = parts[0].replace(",", ".")
@@ -956,6 +964,7 @@ def normalize_table_rows(raw_headers: List[Any], raw_rows: List[Any]) -> List[Di
     """
     headers_list = list(raw_headers or [])
     clean_headers = clean_column_headers(headers_list)
+    year_cols = [bool(_YEAR_HEADER_RE.search(h)) for h in clean_headers]
     normalized: List[Dict[str, Any]] = []
 
     for row in raw_rows or []:
@@ -964,15 +973,18 @@ def normalize_table_rows(raw_headers: List[Any], raw_rows: List[Any]) -> List[Di
             if not headers_list:
                 headers_list = list(row.keys())
                 clean_headers = clean_column_headers(headers_list)
+                year_cols = [bool(_YEAR_HEADER_RE.search(h)) for h in clean_headers]
             for idx, raw_col in enumerate(headers_list):
                 raw_val = _lookup_dict_cell(row, raw_col, clean_headers[idx], idx)
-                display, status = format_indonesian_number(raw_val)
+                is_year_col = year_cols[idx] if idx < len(year_cols) else False
+                display, status = format_indonesian_number(raw_val, is_year_col=is_year_col)
                 cells.append({"raw": raw_val, "display": display, "status": status})
         elif isinstance(row, (list, tuple)):
             target_len = len(headers_list) if headers_list else len(row)
             for idx in range(target_len):
                 raw_val = row[idx] if idx < len(row) else None
-                display, status = format_indonesian_number(raw_val)
+                is_year_col = year_cols[idx] if idx < len(year_cols) else False
+                display, status = format_indonesian_number(raw_val, is_year_col=is_year_col)
                 cells.append({"raw": raw_val, "display": display, "status": status})
         else:
             display, status = format_indonesian_number(row)

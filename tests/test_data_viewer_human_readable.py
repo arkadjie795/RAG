@@ -56,6 +56,23 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         self.assertEqual([c["display"] for c in aligned_list[0]["cells"]], ["Demak", "0", "2.500,5"])
         self.assertEqual([c["status"] for c in aligned_list[0]["cells"]], ["TEXT", "ZERO", "NORMAL"])
 
+    def test_year_column_does_not_add_thousand_separator(self):
+        rows = normalize_table_rows(
+            ["Tahun", "Jumlah_Penduduk"],
+            [[2021, 2021], [2025, 105432]],
+        )
+        self.assertEqual([c["display"] for c in rows[0]["cells"]], ["2021", "2.021"])
+        self.assertEqual([c["status"] for c in rows[0]["cells"]], ["NORMAL", "NORMAL"])
+        self.assertEqual([c["display"] for c in rows[1]["cells"]], ["2025", "105.432"])
+        self.assertEqual([c["status"] for c in rows[1]["cells"]], ["NORMAL", "NORMAL"])
+
+        # Whole-float year in dict row and other year header variants
+        dict_rows = normalize_table_rows(
+            ["Periode_Data", "Tahun_Survei", "Nilai"],
+            [{"Periode_Data": 2024.0, "Tahun_Survei": 2023, "Nilai": 2023}],
+        )
+        self.assertEqual([c["display"] for c in dict_rows[0]["cells"]], ["2024", "2023", "2.023"])
+
     def test_export_table_csv_utf8_bom(self):
         mock_cur = MagicMock()
         mock_cur.fetchone.return_value = (
