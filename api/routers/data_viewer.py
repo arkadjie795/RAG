@@ -54,7 +54,7 @@ _WATERMARK_TOKENS = frozenset({
 })
 _NIL_CELL_MARKERS = frozenset({"-", "–", "—", "...", "…", "na", "n/a"})
 _NUMERIC_TOKEN_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)*%?$")
-_MERGED_CELL_TOKEN_RE = re.compile(r"^[+-]?\d+(?:[.,]\d+)?%?$")
+_MERGED_CELL_TOKEN_RE = _NUMERIC_TOKEN_RE
 _PLACEHOLDER_COL_RE = re.compile(r"^kolom\s*\d+$", re.IGNORECASE)
 
 
@@ -137,17 +137,21 @@ def is_watermark_garbage_table(
 def detect_merged_column_warning(records: Optional[List[Any]]) -> Optional[str]:
     """
     Returns a human-readable quality warning if any cell contains 3+ space-separated numbers
-    (e.g. '18 18 0 0'), indicating merged columns from legacy PDF extraction.
+    (e.g. '18 18 0 0') or 2+ formatted Indonesian numbers (e.g. '26.572.352 1.007.436'),
+    indicating merged columns from legacy PDF extraction.
     """
     for cell in _iter_record_cells(records):
         if not isinstance(cell, str):
             continue
         parts = cell.strip().split()
-        if len(parts) < 3:
+        if len(parts) < 2:
             continue
         if all(_MERGED_CELL_TOKEN_RE.match(p) or p.lower() in _NIL_CELL_MARKERS for p in parts):
-            num_count = sum(1 for p in parts if _MERGED_CELL_TOKEN_RE.match(p))
-            if num_count >= 3:
+            num_tokens = [p for p in parts if _MERGED_CELL_TOKEN_RE.match(p)]
+            has_multi_sep_merged = len(num_tokens) >= 2 and any(
+                "." in tok or "," in tok for tok in num_tokens
+            )
+            if len(num_tokens) >= 3 or has_multi_sep_merged:
                 return (
                     "Terindikasi kolom tergabung dari ekstraksi PDF lama "
                     "(beberapa nilai angka berada dalam satu sel). "

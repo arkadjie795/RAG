@@ -100,6 +100,10 @@ class TableCleaner:
         if s_clean in ("-", "–", "—", "- ", "...", "…", "NA", "N/A", "na", "n/a", "%"):
             return False
 
+        # Preserve single uppercase letters used as column headers/codes (e.g. 'A', 'B', 'L', 'P')
+        if len(s_clean) == 1 and s_clean.isupper() and s_clean.isalpha():
+            return False
+
         words = re.findall(r"[a-zA-Z]+", s_clean)
         if not words:
             # Only punctuation: e.g. '/ / :', '.', '..'
@@ -607,10 +611,21 @@ class TableCleaner:
 
         df = pd.DataFrame(normalized_data, columns=headers)
 
-        # Contextual forward-fill for category columns (leftmost 1 or 2 columns)
+        # Contextual forward-fill for category columns (leftmost 1 or 2 text columns)
         summary_tokens = {"jumlah", "total", "rata-rata", "ratarata", "subtotal"}
 
         for col_idx in range(min(2, len(df.columns))):
+            if col_idx == 1:
+                non_empty_col = [
+                    str(v).strip() for v in df.iloc[:, col_idx]
+                    if v is not None and str(v).strip() != ""
+                ]
+                num_like = sum(
+                    1 for v in non_empty_col
+                    if cls._NUMERIC_TOKEN_RE.match(v) or v in ("-", "–", "—", "...", "…")
+                )
+                if non_empty_col and (num_like / len(non_empty_col)) >= 0.5:
+                    continue
             curr_val = ""
             for idx in range(len(df)):
                 val = str(df.iloc[idx, col_idx]).strip() if df.iloc[idx, col_idx] is not None else ""

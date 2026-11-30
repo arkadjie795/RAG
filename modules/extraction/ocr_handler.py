@@ -101,15 +101,25 @@ class BPSOCRHandler:
             l["text"] = " ".join(b["text"] for b in l["boxes"])
         return lines
 
+    @staticmethod
+    def _is_ocr_watermark_box(text: str) -> bool:
+        """Filters watermark boxes while preserving uppercase single-letter table headers like 'L', 'P', 'A'."""
+        s = (text or "").strip()
+        if not s:
+            return True
+        if "demakkab.bps.go.id" in s.lower():
+            return True
+        if len(s) == 1 and s.isupper() and s.isalpha():
+            return False
+        return TableCleaner.is_watermark_noise(s)
+
     def extract_table_from_page(self, boxes: List[Dict[str, Any]], page_num: int) -> Optional[Dict[str, Any]]:
         """
         Parses OCR text boxes on a single page into a structured statistical table.
         """
         filtered_boxes = [
             b for b in (boxes or [])
-            if b.get("text", "").strip()
-            and "demakkab.bps.go.id" not in b["text"].lower()
-            and not TableCleaner.is_watermark_noise(b["text"])
+            if not self._is_ocr_watermark_box(b.get("text", ""))
         ]
         lines = self._group_into_lines(filtered_boxes, y_tolerance=14.0)
         if not lines:
@@ -156,7 +166,13 @@ class BPSOCRHandler:
         for idx, l in enumerate(lines):
             ltxt = l["text"].strip()
             # Filter watermark and running header/footer
-            if "demakkab.bps.go.id" in ltxt.lower() or TableCleaner.is_watermark_noise(ltxt):
+            toks = ltxt.split()
+            is_upper_single_header_line = bool(toks) and all(
+                len(tok) == 1 and tok.isupper() and tok.isalpha() for tok in toks
+            )
+            if "demakkab.bps.go.id" in ltxt.lower() or (
+                not is_upper_single_header_line and TableCleaner.is_watermark_noise(ltxt)
+            ):
                 continue
             if re.match(r"^(bab\s+[ivxlcdm]+|\d+\s+[a-z\s]+)$", ltxt, re.IGNORECASE):
                 continue

@@ -217,13 +217,14 @@ class TestTableExtractionQuality(unittest.TestCase):
         split_matrix = extractor._split_merged_columns_from_words(mock_page, bbox)
         self.assertIsNotNone(split_matrix)
         self.assertEqual(len(split_matrix[0]), 5)
+        self.assertEqual(split_matrix[0], ["Indikator", "Maksimum_L", "Maksimum_P", "Minimum_L", "Minimum_P"])
         self.assertEqual(split_matrix[1], ["Angka Harapan Hidup (tahun)", "82,5", "87,5", "17,5", "22,5"])
         self.assertEqual(split_matrix[2], ["Angka Harapan Lama Sekolah (tahun)", "18", "18", "0", "0"])
         self.assertEqual(split_matrix[3], ["Angka Rata-rata Lama Sekolah (tahun)", "15", "15", "0", "0"])
 
         df = TableCleaner.clean_table_dataframe(split_matrix)
         self.assertIsNotNone(df)
-        self.assertEqual(len(df.columns), 5)
+        self.assertEqual(list(df.columns), ["Indikator", "Maksimum_L", "Maksimum_P", "Minimum_L", "Minimum_P"])
         self.assertTrue(
             TableCleaner.is_valid_statistical_table(
                 df, "Tabel 2.1 Batas Minimum dan Maksimum Indikator IPG"
@@ -241,7 +242,7 @@ class TestTableExtractionQuality(unittest.TestCase):
         segs = BPSTableExtractor._merge_line_words_into_segments(line_words)
         self.assertEqual([s["text"] for s in segs], ["Bonang", "-", "-", "..."])
 
-        # Verify through _split_merged_columns_from_words so NIL columns stay distinct
+        # Verify through _split_merged_columns_from_words so NIL columns and headers stay distinct
         extractor = BPSTableExtractor()
         words = [
             {"text": "Kecamatan", "x0": 60.0, "x1": 105.0, "top": 100.0},
@@ -261,9 +262,12 @@ class TestTableExtractionQuality(unittest.TestCase):
 
         split_matrix = extractor._split_merged_columns_from_words(mock_page, (50.0, 90.0, 200.0, 160.0))
         self.assertIsNotNone(split_matrix)
-        self.assertEqual(len(split_matrix[0]), 3)
+        self.assertEqual(split_matrix[0], ["Kecamatan", "A", "B"])
         self.assertEqual(split_matrix[1], ["Bonang", "-", "-"])
         self.assertEqual(split_matrix[2], ["Sayung", "12", "0"])
+        df = TableCleaner.clean_table_dataframe(split_matrix)
+        self.assertIsNotNone(df)
+        self.assertEqual(list(df.columns), ["Kecamatan", "A", "B"])
 
     def test_ocr_filters_watermark_boxes_before_line_grouping(self):
         handler = BPSOCRHandler(dpi=150)
@@ -407,6 +411,216 @@ class TestTableExtractionQuality(unittest.TestCase):
         self.assertEqual(len(tables[0]["kolom"]), 5)
         find_kwargs = clean_page.find_tables.call_args.kwargs["table_settings"]
         self.assertEqual(find_kwargs.get("text_x_tolerance"), 2)
+
+    def test_split_merged_columns_gender_2025_wrapped_labels_and_spanning_values(self):
+        extractor = BPSTableExtractor()
+        # Exact coordinates from Statistik Gender 2025 p.24 Tabel 2.1
+        words = [
+            {"text": "Maksimum", "x0": 280.0, "x1": 333.2, "top": 97.8},
+            {"text": "Minimum", "x0": 424.1, "x1": 468.7, "top": 97.8},
+            {"text": "Indikator", "x0": 130.6, "x1": 172.9, "top": 108.9},
+            {"text": "Laki-laki", "x0": 250.4, "x1": 290.8, "top": 119.9},
+            {"text": "Perempuan", "x0": 311.9, "x1": 368.8, "top": 119.9},
+            {"text": "Laki-laki", "x0": 392.2, "x1": 432.5, "top": 119.9},
+            {"text": "Perempuan", "x0": 454.0, "x1": 510.9, "top": 119.9},
+            {"text": "(1)", "x0": 145.0, "x1": 158.5, "top": 138.5},
+            {"text": "(2)", "x0": 263.9, "x1": 277.4, "top": 138.5},
+            {"text": "(3)", "x0": 333.6, "x1": 347.1, "top": 138.5},
+            {"text": "(4)", "x0": 405.6, "x1": 419.1, "top": 138.5},
+            {"text": "(5)", "x0": 475.7, "x1": 489.2, "top": 138.5},
+            {"text": "Angka", "x0": 97.6, "x1": 128.9, "top": 153.5},
+            {"text": "Harapan", "x0": 131.8, "x1": 174.0, "top": 153.5},
+            {"text": "Hidup", "x0": 177.0, "x1": 205.7, "top": 153.5},
+            {"text": "82,5", "x0": 259.9, "x1": 281.4, "top": 160.8},
+            {"text": "87,5", "x0": 329.6, "x1": 351.1, "top": 160.8},
+            {"text": "17,5", "x0": 401.6, "x1": 423.1, "top": 160.8},
+            {"text": "22,5", "x0": 471.6, "x1": 493.1, "top": 160.8},
+            {"text": "(tahun)", "x0": 134.3, "x1": 169.2, "top": 168.0},
+            {"text": "Angka", "x0": 76.8, "x1": 108.1, "top": 183.1},
+            {"text": "Harapan", "x0": 111.0, "x1": 153.3, "top": 183.1},
+            {"text": "Lama", "x0": 156.2, "x1": 183.9, "top": 183.1},
+            {"text": "Sekolah", "x0": 186.8, "x1": 226.6, "top": 183.1},
+            {"text": "18", "x0": 264.5, "x1": 276.7, "top": 190.3},
+            {"text": "18", "x0": 334.2, "x1": 346.5, "top": 190.3},
+            {"text": "0", "x0": 409.3, "x1": 415.5, "top": 190.3},
+            {"text": "0", "x0": 479.3, "x1": 485.4, "top": 190.3},
+            {"text": "(tahun)", "x0": 134.3, "x1": 169.2, "top": 197.7},
+            {"text": "Angka", "x0": 75.0, "x1": 106.2, "top": 212.8},
+            {"text": "Rata-rata", "x0": 109.2, "x1": 155.1, "top": 212.8},
+            {"text": "Lama", "x0": 158.0, "x1": 185.7, "top": 212.8},
+            {"text": "Sekolah", "x0": 188.6, "x1": 228.4, "top": 212.8},
+            {"text": "15", "x0": 264.5, "x1": 276.7, "top": 220.0},
+            {"text": "15", "x0": 334.2, "x1": 346.5, "top": 220.0},
+            {"text": "0", "x0": 409.3, "x1": 415.5, "top": 220.0},
+            {"text": "0", "x0": 479.3, "x1": 485.4, "top": 220.0},
+            {"text": "(tahun)", "x0": 134.3, "x1": 169.2, "top": 227.2},
+            {"text": "Pengeluaran", "x0": 80.4, "x1": 142.8, "top": 242.3},
+            {"text": "per", "x0": 145.8, "x1": 161.7, "top": 242.3},
+            {"text": "Kapita", "x0": 164.8, "x1": 196.0, "top": 242.3},
+            {"text": "yang", "x0": 199.1, "x1": 222.9, "top": 242.3},
+            {"text": "26.572.352", "x0": 279.0, "x1": 334.1, "top": 249.5},
+            {"text": "1.007.436", "x0": 421.9, "x1": 470.9, "top": 249.5},
+            {"text": "Disesuaikan", "x0": 109.6, "x1": 169.6, "top": 256.8},
+            {"text": "(Rp)", "x0": 172.4, "x1": 193.9, "top": 256.8},
+        ]
+        mock_crop = MagicMock()
+        mock_crop.extract_words.return_value = words
+        mock_page = MagicMock()
+        mock_page.crop.return_value = mock_crop
+
+        split_matrix = extractor._split_merged_columns_from_words(
+            mock_page, (66.7, 91.3, 516.3, 268.7), raw_col_count=3
+        )
+        self.assertIsNotNone(split_matrix)
+        self.assertEqual(len(split_matrix[0]), 5)
+
+        df = TableCleaner.clean_table_dataframe(split_matrix)
+        self.assertIsNotNone(df)
+        self.assertEqual(
+            list(df.columns),
+            ["Indikator", "Maksimum_Laki_laki", "Maksimum_Perempuan", "Minimum_Laki_laki", "Minimum_Perempuan"],
+        )
+        self.assertEqual(len(df), 4)
+        self.assertEqual(df.iloc[0, 0], "Angka Harapan Hidup (tahun)")
+        self.assertEqual(df.iloc[1]["Maksimum_Laki_laki"], 18)
+        self.assertEqual(df.iloc[1]["Minimum_Perempuan"], 0)
+        self.assertTrue(
+            TableCleaner.is_valid_statistical_table(df, "Tabel 2.1 Batas Minimum dan Maksimum Indikator IPG")
+        )
+
+    def test_split_merged_columns_does_not_short_circuit_when_cols_not_improved(self):
+        extractor = BPSTableExtractor()
+        # Heuristic produces only 3 columns (same as raw_col_count=3), so it must fall through to text-strategy
+        words = [
+            {"text": "Indikator", "x0": 60.0, "x1": 110.0, "top": 100.0},
+            {"text": "Vals", "x0": 250.0, "x1": 350.0, "top": 100.0},
+            {"text": "A", "x0": 60.0, "x1": 70.0, "top": 120.0},
+            {"text": "10", "x0": 250.0, "x1": 265.0, "top": 120.0},
+            {"text": "20", "x0": 280.0, "x1": 295.0, "top": 120.0},
+            {"text": "B", "x0": 60.0, "x1": 70.0, "top": 140.0},
+            {"text": "15", "x0": 250.0, "x1": 265.0, "top": 140.0},
+            {"text": "25", "x0": 280.0, "x1": 295.0, "top": 140.0},
+            # Spanning token bridging x=260..290 causes heuristic to yield <= 2-3 cols
+            {"text": "9999999", "x0": 255.0, "x1": 292.0, "top": 160.0},
+        ]
+        fallback_tbl = MagicMock()
+        fallback_tbl.extract.return_value = [
+            ["Indikator", "C1", "C2", "C3"],
+            ["A", "10", "20", "30"],
+            ["B", "15", "25", "35"],
+        ]
+        mock_crop = MagicMock()
+        mock_crop.extract_words.return_value = words
+        mock_crop.find_tables.return_value = [fallback_tbl]
+        mock_page = MagicMock()
+        mock_page.crop.return_value = mock_crop
+
+        split_matrix = extractor._split_merged_columns_from_words(
+            mock_page, (50.0, 90.0, 400.0, 180.0), raw_col_count=3
+        )
+        self.assertIsNotNone(split_matrix)
+        self.assertEqual(len(split_matrix[0]), 4)
+        mock_crop.find_tables.assert_called_once()
+
+    def test_extract_multiline_two_column_bps_caption(self):
+        extractor = BPSTableExtractor()
+        mock_page = MagicMock()
+        mock_page.height = 800.0
+        mock_page.width = 600.0
+        above_crop = MagicMock()
+        above_crop.extract_text.return_value = (
+            "Kecamatan Dempet Dalam Angka 2026\n"
+            "Tabel Jumlah Tenaga Kesehatan Menurut Unit Kerja di\n"
+            "4.2.2\n"
+            "Kecamatan Dempet, 2025\n"
+            "Table\n"
+            "Number of Health Workers by Work Unit Dempet District,\n"
+            "2025"
+        )
+        below_crop = MagicMock()
+        below_crop.extract_text.return_value = ""
+        mock_page.crop.side_effect = [above_crop, below_crop]
+        mock_page.extract_text.return_value = above_crop.extract_text.return_value
+
+        ctx = extractor._extract_table_context(mock_page, (42.5, 136.6, 377.1, 413.7))
+        self.assertEqual(
+            ctx["judul_tabel"],
+            "Tabel 4.2.2 Jumlah Tenaga Kesehatan Menurut Unit Kerja di Kecamatan Dempet, 2025",
+        )
+
+        # Also ensure gatekeeper has_table_title accepts split-line captions even with 0 lines/rects
+        self.assertTrue(BPSTableExtractor._has_table_caption(above_crop.extract_text.return_value))
+
+    def test_ocr_preserves_uppercase_single_letter_headers_L_and_P(self):
+        handler = BPSOCRHandler(dpi=150)
+        boxes = [
+            {"text": "Tabel 3.1 Jumlah Penduduk", "x0": 50.0, "y0": 60.0, "x1": 260.0, "y1": 75.0, "xc": 155.0, "yc": 67.5, "score": 0.98},
+            {"text": "Kecamatan", "x0": 50.0, "y0": 100.0, "x1": 120.0, "y1": 115.0, "xc": 85.0, "yc": 107.5, "score": 0.98},
+            {"text": "L", "x0": 180.0, "y0": 100.0, "x1": 192.0, "y1": 115.0, "xc": 186.0, "yc": 107.5, "score": 0.98},
+            {"text": "P", "x0": 260.0, "y0": 100.0, "x1": 272.0, "y1": 115.0, "xc": 266.0, "yc": 107.5, "score": 0.98},
+            # Lowercase watermark fragments that must still be dropped
+            {"text": "p", "x0": 140.0, "y0": 148.0, "x1": 150.0, "y1": 163.0, "xc": 145.0, "yc": 155.5, "score": 0.8},
+            {"text": "d", "x0": 140.0, "y0": 178.0, "x1": 150.0, "y1": 193.0, "xc": 145.0, "yc": 185.5, "score": 0.8},
+            # Data rows
+            {"text": "Bonang", "x0": 50.0, "y0": 150.0, "x1": 100.0, "y1": 165.0, "xc": 75.0, "yc": 157.5, "score": 0.98},
+            {"text": "1200", "x0": 175.0, "y0": 150.0, "x1": 205.0, "y1": 165.0, "xc": 190.0, "yc": 157.5, "score": 0.98},
+            {"text": "1150", "x0": 255.0, "y0": 150.0, "x1": 285.0, "y1": 165.0, "xc": 270.0, "yc": 157.5, "score": 0.98},
+            {"text": "Sayung", "x0": 50.0, "y0": 180.0, "x1": 100.0, "y1": 195.0, "xc": 75.0, "yc": 187.5, "score": 0.98},
+            {"text": "1400", "x0": 175.0, "y0": 180.0, "x1": 205.0, "y1": 195.0, "xc": 190.0, "yc": 187.5, "score": 0.98},
+            {"text": "1350", "x0": 255.0, "y0": 180.0, "x1": 285.0, "y1": 195.0, "xc": 270.0, "yc": 187.5, "score": 0.98},
+        ]
+        res = handler.extract_table_from_page(boxes, page_num=3)
+        self.assertIsNotNone(res)
+        self.assertEqual(res["kolom"], ["Kecamatan", "L", "P"])
+        self.assertEqual(res["records"][0]["L"], 1200)
+        self.assertEqual(res["records"][0]["P"], 1150)
+
+    def test_verify_sample_extraction_nan_guard_unmatched_log_and_api_key_redaction(self):
+        import scripts.verify_sample_extraction as vse
+
+        # 1. NaN / Inf sanitization with allow_nan=False and unmatched rowcount logging
+        mock_cur = MagicMock()
+        mock_cur.rowcount = 0
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = mock_cur
+        mock_ctx.__exit__.return_value = False
+
+        tables = [{
+            "halaman": 24,
+            "tabel_id": "p24_t1",
+            "judul_tabel": "Tabel 2.1 Test",
+            "kolom": ["Indikator", "Nilai"],
+            "records": [{"Indikator": "X", "Nilai": float("nan")}, {"Indikator": "Y", "Nilai": float("inf")}],
+        }]
+        with patch.object(vse, "get_db_cursor", return_value=mock_ctx), \
+             patch.object(vse.logger, "warning") as mock_warn:
+            updated = vse._apply_extracted_updates("doc_123", tables)
+            self.assertEqual(updated, 0)
+            mock_warn.assert_called_once()
+            self.assertIn("doc_123_p24_t1", mock_warn.call_args[0][0])
+            # Verify serialized JSON passed to SQL has no NaN/Infinity
+            sql_params = mock_cur.execute.call_args[0][1]
+            self.assertNotIn("NaN", sql_params[5])
+            self.assertNotIn("Infinity", sql_params[5])
+
+        # 2. API key redaction in _lookup_bps_api_pdf_url exception logs
+        secret_key = "SUPER_SECRET_BPS_KEY_999"
+        mock_client = MagicMock()
+        mock_client.get.side_effect = RuntimeError(
+            f"HTTP error for https://webapi.bps.go.id/v1/api/list/key/{secret_key}/"
+        )
+        mock_client_ctx = MagicMock()
+        mock_client_ctx.__enter__.return_value = mock_client
+        mock_client_ctx.__exit__.return_value = False
+
+        with patch.object(vse.settings, "BPS_API_KEY", secret_key), \
+             patch("scripts.verify_sample_extraction.httpx.Client", return_value=mock_client_ctx), \
+             patch.object(vse.logger, "debug") as mock_debug:
+            res = vse._lookup_bps_api_pdf_url("Publikasi Uji", "https://demakkab.bps.go.id/publication/0123456789abcdef01234567/test.html")
+            self.assertIsNone(res)
+            self.assertTrue(mock_debug.called)
+            for call in mock_debug.call_args_list:
+                self.assertNotIn(secret_key, str(call[0][0]))
 
 
 if __name__ == "__main__":

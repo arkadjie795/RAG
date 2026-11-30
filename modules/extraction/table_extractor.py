@@ -91,12 +91,36 @@ class BPSTableExtractor:
         return bool(TableCleaner._NUMERIC_TOKEN_RE.match(t)) or t in cls._STAT_SYMBOL_TOKENS
 
     @classmethod
-    def _merge_line_words_into_segments(cls, line_words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _word_band_index(cls, word: Dict[str, Any], col_bands: List[List[float]]) -> int:
+        """Maps a word to its primary column band index using positive overlap or nearest center."""
+        x0 = float(word["x0"])
+        x1 = float(word.get("x1", x0))
+        pos_overlaps = [
+            (i, min(x1, bx1) - max(x0, bx0))
+            for i, (bx0, bx1) in enumerate(col_bands)
+            if min(x1, bx1) - max(x0, bx0) > 0.0
+        ]
+        if pos_overlaps:
+            return max(pos_overlaps, key=lambda pair: pair[1])[0]
+        xc = (x0 + x1) / 2.0
+        return min(
+            range(len(col_bands)),
+            key=lambda i: abs(((col_bands[i][0] + col_bands[i][1]) / 2.0) - xc),
+        )
+
+    @classmethod
+    def _merge_line_words_into_segments(
+        cls,
+        line_words: List[Dict[str, Any]],
+        col_bands: Optional[List[List[float]]] = None,
+    ) -> List[Dict[str, Any]]:
         """Merges contiguous text words within the same cell while preserving separate numeric/symbol columns."""
         segments: List[Dict[str, Any]] = []
         for w in sorted(line_words, key=lambda item: item["x0"]):
             if not segments:
-                segments.append(dict(w))
+                seg = dict(w)
+                seg["_last_word"] = w
+                segments.append(seg)
                 continue
             prev = segments[-1]
             gap = w["x0"] - prev["x1"]
@@ -110,23 +134,167 @@ class BPSTableExtractor:
             elif curr_is_val or prev_is_val:
                 should_merge = prev.get("has_x1", True) and w.get("has_x1", True) and gap <= 5.0
             else:
-                should_merge = gap <= 10.0
+                should_merge = gap <= 4.5
+
+            if should_merge and col_bands:
+                prev_band = cls._word_band_index(prev["_last_word"], col_bands)
+                curr_band = cls._word_band_index(w, col_bands)
+                if prev_band != curr_band:
+                    should_merge = False
 
             if should_merge:
                 prev["text"] = f"{prev['text']} {w['text']}".strip()
                 prev["x1"] = max(prev["x1"], w["x1"])
                 prev["has_x1"] = prev.get("has_x1", False) and w.get("has_x1", False)
+                prev["_last_word"] = w
             else:
-                segments.append(dict(w))
+                seg = dict(w)
+                seg["_last_word"] = w
+                segments.append(seg)
 
         for seg in segments:
+            seg.pop("_last_word", None)
             seg["xc"] = (seg["x0"] + seg["x1"]) / 2.0
         return segments
+
+    @classmethod
+    def _build_col_bands_from_lines(
+        cls,
+        line_segments: List[List[Dict[str, Any]]],
+    ) -> Tuple[List[List[float]], int, Optional[int]]:
+        """
+        Builds column X-intervals from a `(1) (2) (3) ...` index line (if >= 3 indices exist)
+        or from body rows with the highest segment count so wide spanning rows do not bridge columns.
+        Returns (col_bands, first_body_idx, col_idx_line).
+        """
+        col_idx_line: Optional[int] = None
+        for idx, segs in enumerate(line_segments):
+            if len(segs) >= 3 and all(TableCleaner._COL_INDEX_TOKEN_RE.match(s["text"].strip()) for s in segs):
+                col_idx_line = idx
+                break
+
+        search_start = (col_idx_line + 1) if col_idx_line is not None else 0
+        body_indices = [
+            idx for idx in range(search_start, len(line_segments))
+            if len(line_segments[idx]) >= 2 and any(
+                cls._is_stat_value_token(tok)
+                for seg in line_segments[idx] for tok in seg["text"].split()
+            )
+        ]
+        if len(body_indices) < 2:
+            body_indices = [
+                idx for idx in range(search_start, len(line_segments))
+                if len(line_segments[idx]) >= 2
+            ]
+
+        first_body_idx = body_indices[0] if body_indices else (col_idx_line + 1 if col_idx_line is not None else 1)
+        max_body_segs = max((len(line_segments[idx]) for idx in body_indices), default=0)
+        non_spanning_body = [idx for idx in body_indices if len(line_segments[idx]) == max_body_segs]
+
+        if col_idx_line is not None:
+            col_bands: List[List[float]] = [
+                [seg["x0"], seg["x1"]]
+                for seg in sorted(line_segments[col_idx_line], key=lambda s: (s["x0"], s["x1"]))
+            ]
+            # Safely widen bands using non-spanning body segments that do not bridge neighboring bands
+            for idx in non_spanning_body:
+                for seg in line_segments[idx]:
+                    overlaps = [
+                        i for i, (bx0, bx1) in enumerate(col_bands)
+                        if min(seg["x1"], bx1) - max(seg["x0"], bx0) >= -2.0
+                    ]
+                    if len(overlaps) == 1:
+                        k = overlaps[0]
+                        new_x0 = min(col_bands[k][0], seg["x0"])
+                        new_x1 = max(col_bands[k][1], seg["x1"])
+                        left_ok = k == 0 or new_x0 > col_bands[k - 1][1] + 2.0
+                        right_ok = k == len(col_bands) - 1 or new_x1 < col_bands[k + 1][0] - 2.0
+                        if left_ok and right_ok:
+                            col_bands[k][0] = new_x0
+                            col_bands[k][1] = new_x1
+            return col_bands, first_body_idx, col_idx_line
+
+        seed_segs = sorted(
+            [seg for idx in non_spanning_body for seg in line_segments[idx]],
+            key=lambda s: (s["x0"], s["x1"]),
+        )
+        col_bands = []
+        for seg in seed_segs:
+            if not col_bands or seg["x0"] > col_bands[-1][1] + 2.0:
+                col_bands.append([seg["x0"], seg["x1"]])
+            else:
+                col_bands[-1][1] = max(col_bands[-1][1], seg["x1"])
+        return col_bands, first_body_idx, None
+
+    @classmethod
+    def _attach_wrapped_col0_labels(
+        cls,
+        row_entries: List[Tuple[float, List[str]]],
+        header_row_count: int,
+    ) -> List[List[str]]:
+        """
+        Attaches vertically wrapped Col 0 text-only continuation lines sitting within ~10.5 pts
+        above or below a numeric body row whose Col 0 is empty.
+        """
+        if not row_entries:
+            return []
+
+        rows = [list(r) for _, r in row_entries]
+        tops = [t for t, _ in row_entries]
+        n = len(rows)
+
+        def is_col0_text_only(idx: int) -> bool:
+            r = rows[idx]
+            if not r[0] or any(c for c in r[1:]):
+                return False
+            if TableCleaner._is_column_index_row(r) or TableCleaner._is_year_header_row(r):
+                return False
+            return True
+
+        def is_numeric_body_with_empty_col0(idx: int) -> bool:
+            r = rows[idx]
+            if r[0]:
+                return False
+            return any(
+                cls._is_stat_value_token(tok)
+                for c in r[1:] if c for tok in c.split()
+            )
+
+        consumed = set()
+        for idx in range(header_row_count, n):
+            if not is_numeric_body_with_empty_col0(idx):
+                continue
+            parts: List[str] = []
+            prev_idx = idx - 1
+            if (
+                prev_idx >= header_row_count
+                and prev_idx not in consumed
+                and is_col0_text_only(prev_idx)
+                and 0.0 < (tops[idx] - tops[prev_idx]) <= 10.5
+            ):
+                parts.append(rows[prev_idx][0])
+                consumed.add(prev_idx)
+
+            next_idx = idx + 1
+            if (
+                next_idx < n
+                and next_idx not in consumed
+                and is_col0_text_only(next_idx)
+                and 0.0 < (tops[next_idx] - tops[idx]) <= 10.5
+            ):
+                parts.append(rows[next_idx][0])
+                consumed.add(next_idx)
+
+            if parts:
+                rows[idx][0] = re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+        return [r for i, r in enumerate(rows) if i not in consumed]
 
     def _split_merged_columns_from_words(
         self,
         page: Any,
         bbox: Optional[Tuple[float, float, float, float]] = None,
+        raw_col_count: Optional[int] = None,
     ) -> Optional[List[List[Any]]]:
         """
         Recovers separate columns from word coordinates inside a table bbox when
@@ -153,6 +321,7 @@ class BPSTableExtractor:
                 "has_x1": has_x1,
             })
 
+        heuristic_matrix: Optional[List[List[Any]]] = None
         if len(clean_words) >= 4:
             # Group words into horizontal lines
             raw_lines: List[Dict[str, Any]] = []
@@ -165,59 +334,96 @@ class BPSTableExtractor:
 
             if len(raw_lines) >= 2:
                 line_segments = [self._merge_line_words_into_segments(ln["words"]) for ln in raw_lines]
-
-                # Build column x-intervals from body rows (rows containing numeric or statistical symbol tokens)
-                body_indices = [
-                    idx for idx, segs in enumerate(line_segments)
-                    if len(segs) >= 2 and any(
-                        self._is_stat_value_token(tok)
-                        for seg in segs for tok in seg["text"].split()
-                    )
-                ]
-                if len(body_indices) < 2:
-                    body_indices = [idx for idx, segs in enumerate(line_segments) if len(segs) >= 2]
-
-                first_body_idx = body_indices[0] if body_indices else 1
-                body_segs = sorted(
-                    [seg for idx in body_indices for seg in line_segments[idx]],
-                    key=lambda s: (s["x0"], s["x1"]),
-                )
-
-                col_bands: List[List[float]] = []
-                for seg in body_segs:
-                    if not col_bands or seg["x0"] > col_bands[-1][1] + 2.0:
-                        col_bands.append([seg["x0"], seg["x1"]])
-                    else:
-                        col_bands[-1][1] = max(col_bands[-1][1], seg["x1"])
+                col_bands, first_body_idx, col_idx_line = self._build_col_bands_from_lines(line_segments)
 
                 if len(col_bands) >= 2:
                     num_cols = len(col_bands)
-                    matrix: List[List[Any]] = []
-                    for l_idx, segs in enumerate(line_segments):
+                    header_end_idx = (col_idx_line + 1) if col_idx_line is not None else first_body_idx
+                    row_entries: List[Tuple[float, List[str]]] = []
+                    header_row_count = 0
+
+                    for l_idx, ln in enumerate(raw_lines):
+                        is_header_line = l_idx < header_end_idx
+                        segs = (
+                            self._merge_line_words_into_segments(ln["words"], col_bands=col_bands)
+                            if is_header_line
+                            else line_segments[l_idx]
+                        )
                         row = ["" for _ in range(num_cols)]
-                        is_header_line = l_idx < first_body_idx
                         for seg in segs:
-                            overlaps = [
+                            pos_overlaps = [
                                 (i, min(seg["x1"], bx1) - max(seg["x0"], bx0))
                                 for i, (bx0, bx1) in enumerate(col_bands)
-                                if min(seg["x1"], bx1) - max(seg["x0"], bx0) >= -2.0
+                                if min(seg["x1"], bx1) - max(seg["x0"], bx0) > 0.0
                             ]
-                            if overlaps:
-                                if is_header_line:
-                                    col_idx = overlaps[0][0]
+                            target_cols: List[int]
+                            if is_header_line and pos_overlaps:
+                                seg_w = max(seg["x1"] - seg["x0"], 1.0)
+                                max_ov = max(ov for _, ov in pos_overlaps)
+                                if len(pos_overlaps) >= 2 and max_ov < 0.5 * seg_w:
+                                    # Spanning group header (e.g. 'Maksimum' centered across two subcolumns)
+                                    target_cols = [i for i, _ in pos_overlaps]
                                 else:
-                                    col_idx = max(overlaps, key=lambda pair: pair[1])[0]
+                                    target_cols = [max(pos_overlaps, key=lambda pair: pair[1])[0]]
+                            elif pos_overlaps:
+                                target_cols = [max(pos_overlaps, key=lambda pair: pair[1])[0]]
                             else:
-                                col_idx = min(
-                                    range(num_cols),
-                                    key=lambda i: abs(((col_bands[i][0] + col_bands[i][1]) / 2.0) - seg["xc"]),
-                                )
-                            row[col_idx] = f"{row[col_idx]} {seg['text']}".strip() if row[col_idx] else seg["text"]
-                        if any(row):
-                            matrix.append(row)
+                                near_overlaps = [
+                                    (i, min(seg["x1"], bx1) - max(seg["x0"], bx0))
+                                    for i, (bx0, bx1) in enumerate(col_bands)
+                                    if min(seg["x1"], bx1) - max(seg["x0"], bx0) >= -2.0
+                                ]
+                                if near_overlaps:
+                                    target_cols = [max(near_overlaps, key=lambda pair: pair[1])[0]]
+                                else:
+                                    target_cols = [min(
+                                        range(num_cols),
+                                        key=lambda i: abs(((col_bands[i][0] + col_bands[i][1]) / 2.0) - seg["xc"]),
+                                    )]
 
+                            for col_idx in target_cols:
+                                row[col_idx] = (
+                                    f"{row[col_idx]} {seg['text']}".strip() if row[col_idx] else seg["text"]
+                                )
+
+                        if any(row):
+                            row_entries.append((ln["top"], row))
+                            if is_header_line:
+                                header_row_count += 1
+
+                    # Coalesce a Col-0-only header line (e.g. vertically centered 'Indikator')
+                    # into an adjacent header line whose Col 0 is empty so Col 0 isn't horizontally filled.
+                    if header_row_count >= 2:
+                        compacted: List[Tuple[float, List[str]]] = []
+                        skip_idx = set()
+                        for h_i in range(header_row_count):
+                            if h_i in skip_idx:
+                                continue
+                            h_top, h_row = row_entries[h_i]
+                            is_col0_only = bool(h_row[0]) and not any(h_row[1:])
+                            if is_col0_only and compacted and not compacted[-1][1][0] and any(compacted[-1][1][1:]):
+                                compacted[-1][1][0] = h_row[0]
+                                continue
+                            if (
+                                is_col0_only
+                                and h_i + 1 < header_row_count
+                                and not row_entries[h_i + 1][1][0]
+                                and any(row_entries[h_i + 1][1][1:])
+                            ):
+                                merged_row = list(row_entries[h_i + 1][1])
+                                merged_row[0] = h_row[0]
+                                compacted.append((row_entries[h_i + 1][0], merged_row))
+                                skip_idx.add(h_i + 1)
+                                continue
+                            compacted.append((h_top, h_row))
+                        row_entries = compacted + row_entries[header_row_count:]
+                        header_row_count = len(compacted)
+
+                    matrix = self._attach_wrapped_col0_labels(row_entries, header_row_count)
                     if len(matrix) >= 3 and len(matrix[0]) >= 2:
-                        return matrix
+                        if raw_col_count is None or len(matrix[0]) > raw_col_count:
+                            return matrix
+                        heuristic_matrix = matrix
 
         # Fallback to pdfplumber text-strategy vertical splitting if supported
         if hasattr(cropped, "find_tables"):
@@ -241,12 +447,86 @@ class BPSTableExtractor:
                         if mat and len(mat) >= 3 and mat[0]:
                             if best_mat is None or len(mat[0]) > len(best_mat[0]):
                                 best_mat = mat
-                    if best_mat:
+                    if best_mat and (raw_col_count is None or len(best_mat[0]) > raw_col_count):
                         return best_mat
             except Exception as err:
                 logger.debug(f"Text-strategy column split fallback failed: {err}")
 
-        return None
+        return heuristic_matrix if raw_col_count is None else None
+
+    _SPLIT_CAPTION_NUM_RE = re.compile(r"^\d+(?:\.\d+)+\.?$")
+    _CAPTION_STOP_RE = re.compile(r"^(?:Table|Tabel|Sumber|Source|Catatan|Note)\b|^\(\d+\)$", re.IGNORECASE)
+
+    @classmethod
+    def _has_table_caption(cls, text: str) -> bool:
+        """Returns True if text contains either a single-line or split-line BPS table caption."""
+        if not text:
+            return False
+        if re.search(r"\b(Tabel|Table)\s+\d+(?:\.\d+)*", text, re.IGNORECASE):
+            return True
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        for i, ln in enumerate(lines):
+            if re.match(r"^(?:Tabel|Table)\b", ln, re.IGNORECASE):
+                for j in (i + 1, i + 2):
+                    if j < len(lines) and cls._SPLIT_CAPTION_NUM_RE.match(lines[j]):
+                        return True
+        return False
+
+    @classmethod
+    def _extract_caption_from_text(cls, text: str) -> str:
+        """
+        Extracts a normalized BPS table caption from above-table or page text, supporting
+        both single-line (`Tabel 2.1 ...`) and 2-column split-line (`Tabel <title>\\n4.2.2\\n<rest>`) formats.
+        """
+        if not text or not text.strip():
+            return ""
+
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+
+        # 1. Single-line BPS caption (`Tabel 2.1 ...` or `Table 2.1 ...`)
+        for i, ln in enumerate(lines):
+            m_single = re.search(r"\b(Tabel|Table)\s+(\d+(?:\.\d+)*\.?)\s*[:\.]?\s*(.+)$", ln, re.IGNORECASE)
+            if m_single:
+                parts = [f"{m_single.group(1)} {m_single.group(2).rstrip('.')} {m_single.group(3)}"]
+                for k in range(i + 1, min(i + 3, len(lines))):
+                    nxt = lines[k]
+                    if cls._CAPTION_STOP_RE.match(nxt) or TableCleaner.is_watermark_noise(nxt):
+                        break
+                    parts.append(nxt)
+                return re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+        # 2. Split-line 2-column BPS caption (`Tabel <title>\n4.2.2\n<continuation>`)
+        # Prefer Indonesian 'Tabel' over English 'Table' if both appear
+        candidate_indices = [
+            i for i, ln in enumerate(lines)
+            if re.match(r"^Tabel\b", ln, re.IGNORECASE)
+        ] or [
+            i for i, ln in enumerate(lines)
+            if re.match(r"^Table\b", ln, re.IGNORECASE)
+        ]
+
+        for i in candidate_indices:
+            for j in (i + 1, i + 2):
+                if j >= len(lines):
+                    continue
+                if not cls._SPLIT_CAPTION_NUM_RE.match(lines[j]):
+                    continue
+                kw_match = re.match(r"^(Tabel|Table)\b", lines[i], re.IGNORECASE)
+                kw = kw_match.group(1) if kw_match else "Tabel"
+                table_num = lines[j].rstrip(".")
+                first_rest = re.sub(r"^(?:Tabel|Table)\b\s*[:\.]?\s*", "", lines[i], flags=re.IGNORECASE).strip()
+                parts = [first_rest] if first_rest else []
+                for mid in range(i + 1, j):
+                    if lines[mid] and not TableCleaner.is_watermark_noise(lines[mid]):
+                        parts.append(lines[mid])
+                for k in range(j + 1, min(j + 4, len(lines))):
+                    nxt = lines[k]
+                    if cls._CAPTION_STOP_RE.match(nxt) or TableCleaner.is_watermark_noise(nxt):
+                        break
+                    parts.append(nxt)
+                return re.sub(r"\s+", " ", f"{kw} {table_num} {' '.join(parts)}").strip()
+
+        return ""
 
     def _extract_table_context(
         self, 
@@ -282,31 +562,21 @@ class BPSTableExtractor:
             except Exception as e:
                 logger.debug(f"Above table crop skipped: {e}")
 
-        # Regex to capture BPS table naming pattern (e.g., "Tabel 3.1.1 Jumlah Penduduk...")
-        title_match = re.search(
-            r"(Tabel|Table)\s+[\d\.]+\s*[:\.]?\s*[^\n]+(?:\n[^\n]+)?",
-            above_text,
-            re.IGNORECASE
-        )
-        if title_match:
-            table_title = re.sub(r"\s+", " ", title_match.group(0)).strip()
-        else:
-            # Fallback to the whole page text searching for Tabel pattern
+        table_title = self._extract_caption_from_text(above_text)
+        if not table_title:
             full_txt = self._safe_extract_text(page, layout=False, x_tolerance=2)
-            page_title_match = re.search(r"(Tabel|Table)\s+[\d\.]+\s*[:\.]?\s*[^\n]+", full_txt, re.IGNORECASE)
-            if page_title_match:
-                table_title = re.sub(r"\s+", " ", page_title_match.group(0)).strip()
-            else:
-                lines = [l.strip() for l in above_text.splitlines() if l.strip()]
-                if lines:
-                    cand = TableCleaner.normalize_merged_words(lines[-1])
-                    if (
-                        len(cand) >= 5
-                        and not re.match(r"^\d+$", cand)
-                        and not TableCleaner.is_watermark_noise(cand)
-                        and not re.match(r"^(tabel|table)\b(?!\s*\d)", cand, re.IGNORECASE)
-                    ):
-                        table_title = cand
+            table_title = self._extract_caption_from_text(full_txt)
+        if not table_title:
+            lines = [l.strip() for l in above_text.splitlines() if l.strip()]
+            if lines:
+                cand = TableCleaner.normalize_merged_words(lines[-1])
+                if (
+                    len(cand) >= 5
+                    and not re.match(r"^\d+$", cand)
+                    and not TableCleaner.is_watermark_noise(cand)
+                    and not re.match(r"^(tabel|table)\b(?!\s*\d)", cand, re.IGNORECASE)
+                ):
+                    table_title = cand
 
         table_title = TableCleaner.normalize_merged_words(table_title)
 
@@ -484,7 +754,7 @@ class BPSTableExtractor:
                     page_text = self._safe_extract_text(clean_page, layout=False, x_tolerance=2)
 
                     # Quick gatekeeper: check if page contains an official BPS table caption
-                    has_table_title = bool(re.search(r'\b(Tabel|Table)\s+[\d\.]+', page_text, re.IGNORECASE))
+                    has_table_title = self._has_table_caption(page_text)
                     has_explicit_lines = len(clean_page.lines) >= 4 or len(clean_page.rects) >= 4
 
                     if not has_table_title and not has_explicit_lines:
@@ -524,7 +794,11 @@ class BPSTableExtractor:
                                     and len(raw_matrix[0]) <= 3
                                     and self._has_merged_numeric_cells(raw_matrix)
                                 ):
-                                    split_matrix = self._split_merged_columns_from_words(clean_page, tbl.bbox)
+                                    split_matrix = self._split_merged_columns_from_words(
+                                        clean_page,
+                                        tbl.bbox,
+                                        raw_col_count=len(raw_matrix[0]),
+                                    )
                                     if (
                                         split_matrix
                                         and len(split_matrix) >= 3

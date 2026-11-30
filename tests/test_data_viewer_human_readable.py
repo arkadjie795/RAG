@@ -334,6 +334,17 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         self.assertIsNotNone(warning)
         self.assertTrue(len(warning.strip()) > 0)
 
+        # Multi-separator Indonesian numbers (millions) must also trigger warning
+        million_warning = detect_merged_column_warning(
+            [{"Indikator": "Pengeluaran", "Nilai": "26.572.352 1.007.436"}]
+        )
+        self.assertIsNotNone(million_warning)
+
+        million_triple = detect_merged_column_warning(
+            [{"Indikator": "Pengeluaran", "Nilai": "26.572.352 1.007.436 500.000"}]
+        )
+        self.assertIsNotNone(million_triple)
+
         clean_warning = detect_merged_column_warning(
             [{"Kecamatan": "Demak", "Nilai": 18}, {"Kecamatan": "Sayung", "Nilai": "18"}]
         )

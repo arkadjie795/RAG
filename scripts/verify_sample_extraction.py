@@ -9,6 +9,7 @@ is explicitly passed).
 import argparse
 import importlib.util
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -87,6 +88,29 @@ def _download_pdf_to_path(url: str, dest: Path) -> bool:
         return False
 
 
+def _redact_api_key(msg: Any, api_key: str) -> str:
+    """Scrubs secret BPS API key from logged error messages."""
+    text = str(msg)
+    if api_key:
+        text = text.replace(api_key, "***")
+    return text
+
+
+def _sanitize_json_value(obj: Any) -> Any:
+    """Recursively converts NaN/Inf floats (and numpy scalar equivalents) to None for strict JSON."""
+    if obj is None or isinstance(obj, (bool, str, int)):
+        return obj
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_value(v) for v in obj]
+    if hasattr(obj, "item"):
+        return _sanitize_json_value(obj.item())
+    return obj
+
+
 def _lookup_bps_api_pdf_url(title: str, pdf_url: Optional[str]) -> Optional[str]:
     """Resolves a direct PDF download URL via the official BPS Web API."""
     base = getattr(settings, "BPS_API_BASE_URL", "https://webapi.bps.go.id/v1/api/").rstrip("/")
@@ -110,7 +134,7 @@ def _lookup_bps_api_pdf_url(title: str, pdf_url: Optional[str]) -> Optional[str]
                         if resolved:
                             return resolved
                 except Exception as exc:
-                    logger.debug(f"BPS Web API view lookup failed for {bps_pub_id}: {exc}")
+                    logger.debug(f"BPS Web API view lookup failed for {bps_pub_id}: {_redact_api_key(exc, api_key)}")
 
         # 2. Fallback: search publication list by title keyword
         if title:
@@ -131,7 +155,7 @@ def _lookup_bps_api_pdf_url(title: str, pdf_url: Optional[str]) -> Optional[str]
                     if items and items[0].get("pdf"):
                         return items[0]["pdf"]
             except Exception as exc:
-                logger.debug(f"BPS Web API keyword search failed for '{title}': {exc}")
+                logger.debug(f"BPS Web API keyword search failed for '{title}': {_redact_api_key(exc, api_key)}")
 
     return None
 
@@ -235,6 +259,8 @@ def _apply_extracted_updates(doc_id: str, extracted_tables: List[Dict[str, Any]]
             page_num = tbl["halaman"]
             tabel_id = tbl["tabel_id"]
             full_table_id = f"{doc_id}_{tabel_id}"
+            clean_kolom = _sanitize_json_value(tbl["kolom"])
+            clean_records = _sanitize_json_value(tbl["records"])
             cur.execute(
                 """
                 UPDATE statistical_tables
@@ -251,13 +277,17 @@ def _apply_extracted_updates(doc_id: str, extracted_tables: List[Dict[str, Any]]
                     tbl.get("satuan", "N/A"),
                     tbl.get("sumber", "BPS Kabupaten Demak"),
                     tbl.get("catatan", ""),
-                    json.dumps(tbl["kolom"], ensure_ascii=False),
-                    json.dumps(tbl["records"], ensure_ascii=False),
+                    json.dumps(clean_kolom, ensure_ascii=False, allow_nan=False),
+                    json.dumps(clean_records, ensure_ascii=False, allow_nan=False),
                     doc_id,
                     full_table_id,
                     page_num,
                 ),
             )
+            if cur.rowcount == 0:
+                logger.warning(
+                    f"No matching statistical_tables row found for table_id={full_table_id} (doc_id={doc_id}, page={page_num})"
+                )
             updated += cur.rowcount
     return updated
 
