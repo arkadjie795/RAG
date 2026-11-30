@@ -28,29 +28,37 @@ const pdfStreamUrl = computed(() => {
 
 watch(
   () => [props.open, props.publication?.doc_id],
-  async ([isOpen, docId]) => {
-    if (!isOpen || !docId) return
+  async ([isOpen, docId], _prev, onCleanup) => {
+    if (!isOpen) return
+    if (!docId) {
+      isChecking.value = false
+      pdfAvailable.value = false
+      errorDetail.value = 'ID publikasi tidak tersedia untuk memuat berkas PDF.'
+      return
+    }
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+
     isChecking.value = true
     pdfAvailable.value = true
     errorDetail.value = ''
     try {
-      const resp = await fetch(getPublicationPdfUrl(docId), { method: 'HEAD' })
+      const resp = await fetch(getPublicationPdfUrl(docId), {
+        method: 'HEAD',
+        signal: controller.signal
+      })
       if (!resp.ok) {
-        // Fallback check via GET range if HEAD isn't supported
-        const getResp = await fetch(getPublicationPdfUrl(docId), {
-          headers: { Range: 'bytes=0-15' }
-        })
-        if (!getResp.ok) {
-          const body = await getResp.json().catch(() => ({}))
-          pdfAvailable.value = false
-          errorDetail.value = body.detail || `Berkas PDF tidak tersedia secara lokal (HTTP ${getResp.status}).`
-        }
+        pdfAvailable.value = false
+        errorDetail.value = `Berkas PDF lokal tidak tersedia di server (HTTP ${resp.status}).`
       }
     } catch (err) {
+      if (err?.name === 'AbortError') return
       pdfAvailable.value = false
       errorDetail.value = err.message || 'Gagal memuat berkas PDF dari server.'
     } finally {
-      isChecking.value = false
+      if (!controller.signal.aborted) {
+        isChecking.value = false
+      }
     }
   }
 )
@@ -59,7 +67,7 @@ watch(
 <template>
   <div
     v-if="open"
-    class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+    class="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
     @click.self="emit('close')"
   >
     <div class="w-full max-w-6xl h-[90vh] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col">

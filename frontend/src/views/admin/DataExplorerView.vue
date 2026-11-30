@@ -74,6 +74,7 @@ const copiedChecksum = ref(false)
 const activeDrawer = ref(false)
 const isLoadingDetail = ref(false)
 const selectedTableData = ref(null)
+const detailError = ref('')
 
 // Publication Conversion Preview Modal State
 const activeConversionModal = ref(false)
@@ -151,6 +152,7 @@ function refreshCurrentTab() {
 async function fetchPublications() {
   isLoadingPubs.value = true
   errorMessage.value = ''
+  expandedPubIds.value.clear()
   pubTablesCache.value = {}
   try {
     const params = {
@@ -302,11 +304,12 @@ async function openProofOfData(tableId) {
   activeDrawer.value = true
   isLoadingDetail.value = true
   selectedTableData.value = null
+  detailError.value = ''
   try {
     const res = await getTableDetail(tableId)
     selectedTableData.value = res.data
   } catch (err) {
-    alert(`Gagal memuat detail tabel: ${err.message}`)
+    detailError.value = err.message || 'Gagal memuat detail tabel dari database.'
   } finally {
     isLoadingDetail.value = false
   }
@@ -315,6 +318,7 @@ async function openProofOfData(tableId) {
 function closeDrawer() {
   activeDrawer.value = false
   selectedTableData.value = null
+  detailError.value = ''
 }
 
 async function openConversionPreview(docId) {
@@ -593,18 +597,19 @@ function closePdfViewer() {
       @view-pdf="openPdfViewer"
     />
 
-    <PublicationPdfModal
-      :open="activePdfModal"
-      :publication="activePdfPub"
-      @close="closePdfViewer"
-    />
-
     <ProofOfDataDrawer
       :open="activeDrawer"
       :is-loading="isLoadingDetail"
       :table-data="selectedTableData"
+      :error-message="detailError"
       @close="closeDrawer"
       @view-pdf="openPdfViewer"
+    />
+
+    <PublicationPdfModal
+      :open="activePdfModal"
+      :publication="activePdfPub"
+      @close="closePdfViewer"
     />
   </div>
 </template>

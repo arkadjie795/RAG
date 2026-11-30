@@ -136,7 +136,7 @@ const filteredNarratives = computed(() => {
           </div>
           <button
             type="button"
-            @click="emit('view-pdf', { doc_id: conversionData.publication.doc_id, judul: conversionData.publication.title })"
+            @click="emit('view-pdf', { doc_id: conversionData.publication.doc_id, judul: conversionData.publication.title, pdf_url: conversionData.publication.pdf_url })"
             class="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition cursor-pointer inline-flex items-center space-x-1 shrink-0"
           >
             <FileText class="w-3.5 h-3.5" />

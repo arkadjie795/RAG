@@ -9,14 +9,16 @@ import {
   Search,
   Eye,
   Info,
-  FileText
+  FileText,
+  AlertCircle
 } from 'lucide-vue-next'
 import { getTableCsvExportUrl } from '../../../lib/api'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
   isLoading: { type: Boolean, default: false },
-  tableData: { type: Object, default: null }
+  tableData: { type: Object, default: null },
+  errorMessage: { type: String, default: '' }
 })
 
 const emit = defineEmits(['close', 'view-pdf'])
@@ -69,7 +71,7 @@ const csvDownloadUrl = computed(() => {
 <template>
   <div
     v-if="open"
-    class="fixed inset-0 z-50 overflow-hidden bg-slate-900/40 backdrop-blur-xs flex justify-end transition-opacity"
+    class="fixed inset-0 z-[60] overflow-hidden bg-slate-900/40 backdrop-blur-xs flex justify-end transition-opacity"
     @click.self="emit('close')"
   >
     <div class="w-full max-w-4xl bg-white h-full shadow-2xl flex flex-col justify-between">
@@ -80,10 +82,10 @@ const csvDownloadUrl = computed(() => {
             <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-sky-100 text-sky-800 border border-sky-200">
               Inspeksi Tabel Statistik BPS
             </span>
-            <span class="text-xs font-mono text-slate-500">ID: {{ tableData?.table_id }}</span>
+            <span v-if="tableData?.table_id" class="text-xs font-mono text-slate-500">ID: {{ tableData.table_id }}</span>
           </div>
           <h3 class="text-base font-extrabold text-slate-900 mt-2 leading-snug">
-            {{ tableData?.judul_tabel || 'Memuat Tabel...' }}
+            {{ tableData?.judul_tabel || (errorMessage ? 'Gagal Memuat Tabel' : 'Memuat Tabel...') }}
           </h3>
           <p class="text-xs text-slate-500 mt-0.5">
             Sumber: {{ tableData?.sumber || 'BPS Kabupaten Demak' }} • Hal. {{ tableData?.halaman || '-' }} • Tahun {{ tableData?.tahun || '-' }}
@@ -126,7 +128,7 @@ const csvDownloadUrl = computed(() => {
           <button
             v-if="tableData?.doc_id"
             type="button"
-            @click="emit('view-pdf', { doc_id: tableData.doc_id, judul: tableData.judul_tabel })"
+            @click="emit('view-pdf', { doc_id: tableData.doc_id, judul: tableData.judul_tabel, pdf_url: tableData.pdf_url })"
             class="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition cursor-pointer inline-flex items-center space-x-1.5"
           >
             <FileText class="w-3.5 h-3.5" />
@@ -147,6 +149,14 @@ const csvDownloadUrl = computed(() => {
         <div v-if="isLoading" class="text-center py-16 text-slate-400">
           <RefreshCw class="w-6 h-6 animate-spin mx-auto mb-2 text-sky-600" />
           <span class="text-xs font-medium">Mengambil sel data langsung dari PostgreSQL...</span>
+        </div>
+
+        <div v-else-if="errorMessage" class="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start space-x-2.5">
+          <AlertCircle class="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+          <div>
+            <p class="font-bold">Gagal mengambil detail tabel dari server</p>
+            <p class="mt-0.5 text-rose-700">{{ errorMessage }}</p>
+          </div>
         </div>
 
         <!-- MODE 1: HUMAN-READABLE -->

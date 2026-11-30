@@ -481,7 +481,7 @@ def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
         with get_db_cursor() as cur:
             cur.execute(
                 """
-                SELECT publication_id, title, release_date, category, total_tables_extracted, total_chunks_indexed
+                SELECT publication_id, title, release_date, category, total_tables_extracted, total_chunks_indexed, pdf_url
                 FROM publications
                 WHERE publication_id = %s
                 """,
@@ -566,6 +566,7 @@ def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
                     "total_tables": len(tables),
                     "total_narratives": len(narratives),
                     "total_chunks": pub_row[5] or 0,
+                    "pdf_url": pub_row[6] or "",
                 },
                 "narratives": narratives,
                 "tables": tables,
@@ -577,38 +578,64 @@ def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(ex))
 
 
+def _resolve_publication_pdf_response_info(doc_id: str) -> Tuple[Path, str]:
+    """Resolves validated local PDF path and safe download slug for a publication, or raises 404."""
+    with get_db_cursor() as cur:
+        cur.execute(
+            """
+            SELECT publication_id, title, local_file_path, pdf_url
+            FROM publications
+            WHERE publication_id = %s
+            """,
+            (doc_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Publikasi '{doc_id}' tidak ditemukan di database.")
+
+        resolved_pdf = resolve_safe_publication_pdf_path(row[2])
+        if not resolved_pdf:
+            raise HTTPException(
+                status_code=404,
+                detail="Berkas PDF fisik tidak tersedia di penyimpanan lokal server."
+            )
+
+        safe_slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(row[1] or doc_id))[:60].strip("_") or "publikasi_bps"
+        return resolved_pdf, safe_slug
+
+
+@router.head("/publication/{doc_id}/pdf")
+def head_publication_pdf(doc_id: str) -> Response:
+    """Checks availability of local official BPS PDF without streaming its body."""
+    try:
+        resolved_pdf, safe_slug = _resolve_publication_pdf_response_info(doc_id)
+        return Response(
+            status_code=200,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{safe_slug}.pdf"',
+                "Content-Length": str(resolved_pdf.stat().st_size),
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as ex:
+        logger.error(f"[DataViewerRouter] Error checking PDF HEAD for {doc_id}: {ex}")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
 @router.get("/publication/{doc_id}/pdf")
 def view_publication_pdf(doc_id: str) -> FileResponse:
     """
     Streams the local official BPS PDF inline for viewing in the Admin PDF Viewer Modal.
     """
     try:
-        with get_db_cursor() as cur:
-            cur.execute(
-                """
-                SELECT publication_id, title, local_file_path, pdf_url
-                FROM publications
-                WHERE publication_id = %s
-                """,
-                (doc_id,),
-            )
-            row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail=f"Publikasi '{doc_id}' tidak ditemukan di database.")
-
-            resolved_pdf = resolve_safe_publication_pdf_path(row[2])
-            if not resolved_pdf:
-                raise HTTPException(
-                    status_code=404,
-                    detail="Berkas PDF fisik tidak tersedia di penyimpanan lokal server."
-                )
-
-            safe_slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(row[1] or doc_id))[:60].strip("_") or "publikasi_bps"
-            return FileResponse(
-                path=str(resolved_pdf),
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="{safe_slug}.pdf"'}
-            )
+        resolved_pdf, safe_slug = _resolve_publication_pdf_response_info(doc_id)
+        return FileResponse(
+            path=str(resolved_pdf),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="{safe_slug}.pdf"'}
+        )
     except HTTPException:
         raise
     except Exception as ex:
@@ -849,7 +876,10 @@ def _sanitize_csv_cell(val: str) -> str:
         return val
     if val[0] in ("=", "+", "@", "\t", "\r"):
         return f"'{val}"
-    if val[0] == "-" and not re.match(r"^-\d", val):
+    if val[0] == "-" and not (
+        re.match(r"^-\d+(?:\.\d{3})*(?:,\d+)?$", val)
+        or re.match(r"^-\d+(?:\.\d+)?$", val)
+    ):
         return f"'{val}"
     return val
 
@@ -864,11 +894,12 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
         with get_db_cursor() as cur:
             cur.execute(
                 """
-                SELECT table_id, doc_id, table_title, halaman, tahun, 'Umum' AS kategori, kecamatan AS daerah,
-                       jsonb_array_length(records) AS row_count, jsonb_array_length(kolom) AS column_count,
-                       kolom, records, satuan, sumber, catatan, created_at
-                FROM statistical_tables
-                WHERE table_id = %s
+                SELECT st.table_id, st.doc_id, st.table_title, st.halaman, st.tahun, 'Umum' AS kategori, st.kecamatan AS daerah,
+                       jsonb_array_length(st.records) AS row_count, jsonb_array_length(st.kolom) AS column_count,
+                       st.kolom, st.records, st.satuan, st.sumber, st.catatan, st.created_at, p.pdf_url
+                FROM statistical_tables st
+                LEFT JOIN publications p ON st.doc_id = p.publication_id
+                WHERE st.table_id = %s
                 """,
                 (table_id,)
             )
@@ -924,7 +955,8 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
                     "satuan": row[11],
                     "sumber": row[12],
                     "catatan": row[13],
-                    "created_at": row[14].isoformat() if row[14] else None
+                    "created_at": row[14].isoformat() if row[14] else None,
+                    "pdf_url": row[15] if len(row) > 15 and row[15] else ""
                 }
             }
     except HTTPException:
