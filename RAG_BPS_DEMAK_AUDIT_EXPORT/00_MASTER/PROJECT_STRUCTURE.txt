@@ -1,0 +1,185 @@
+=====================================================================================
+PROJECT STRUCTURE & FILE INVENTORY: RAG BPS KABUPATEN DEMAK (RAG3321)
+PostgreSQL 15 + pgvector 0.8.1 | FastAPI | Vue 3 | SentenceTransformers | Gemini
+=====================================================================================
+
+Root Directory: C:\Users\arkadjie\Documents\Documents\MAGANG BOSSS\IT\RAG
+
+
+[DIR]  .agents/  (1 direct items)
+       Fungsi: Antigravity Agent Skills & Automation specifications
+[FILE] .dockerignore                       |      0.4 KB | Docker build exclusion rules
+[FILE] .env                                |      0.7 KB | File
+[FILE] .env.example                        |      1.5 KB | Template configuration for environment variables (Non-secret)
+[FILE] .gitignore                          |      0.5 KB | Git exclusion rules
+
+[DIR]  .pytest_cache/  (4 direct items)
+       Fungsi: Directory
+
+[DIR]  __pycache__/  (3 direct items)
+       Fungsi: Directory
+
+[DIR]  api/  (1 direct items)
+       Fungsi: FastAPI Web Controllers, Routers (auth, ingestion, data_viewer, system_telemetry), Schemas
+         ├── [DIR]  routers/
+         │     ├── auth.py                        (     6.6 KB)
+         │     ├── data_viewer.py                 (     9.2 KB)
+         │     ├── ingestion.py                   (     8.1 KB)
+         │     ├── system_telemetry.py            (     5.4 KB)
+[FILE] app.py                              |      8.3 KB | Legacy Streamlit Web Interface (Alternative GUI)
+[FILE] batch_process_10_publications.py    |     24.2 KB | Batch processing utility for 10 initial publications
+
+[DIR]  chatbot/  (11 direct items)
+       Fungsi: Core RAG Chatbot Engine (bot.py, rag_feeder.py, llm_client.py, memory.py, prompt_templates.py)
+         ├── __init__.py                         (     0.7 KB)
+         ├── api.py                              (     5.3 KB)
+         ├── bot.py                              (     9.6 KB)
+         ├── cli.py                              (     5.8 KB)
+         ├── config.py                           (     1.5 KB)
+         ├── llm_client.py                       (     8.1 KB)
+         ├── memory.py                           (     2.3 KB)
+         ├── prompt_templates.py                 (     4.4 KB)
+         ├── rag_feeder.py                       (    10.2 KB)
+         ├── README.md                           (     8.4 KB)
+
+[DIR]  config/  (4 direct items)
+       Fungsi: System and Database Configuration (settings.py, database.py)
+         ├── __init__.py                         (     0.1 KB)
+         ├── database.py                         (     2.0 KB)
+         ├── settings.py                         (     3.0 KB)
+
+[DIR]  data_publikasi/  (2 direct items)
+       Fungsi: Official BPS Demak PDF Publications Archive (2007-2026)
+         ├── demak/ (586 PDF publications partitioned by year 2007-2026, 2.69 GB total)
+
+[DIR]  database/  (9 direct items)
+       Fungsi: NoSQL JSON storage, SQLite registries, and legacy ChromaDB fallback
+         ├── .gitkeep                            (    0.00 MB)
+         ├── bps_documents.json                  ( 1416.71 MB)
+         ├── bps_registry.db                     (    0.43 MB)
+         ├── [DIR]  chroma_store/
+         ├── [DIR]  documents/
+         ├── laporan_bukti_nyata.json            (    0.01 MB)
+         ├── [DIR]  narratives/
+         ├── [DIR]  tables/
+         ├── tables_index.db                     (   11.62 MB)
+[FILE] deploy.sh                           |      2.3 KB | Linux production deployment script
+
+[DIR]  doc/  (3 direct items)
+       Fungsi: Additional Documentation and Architecture Notes
+[FILE] docker-compose.yml                  |      1.6 KB | Docker Compose service configuration
+[FILE] Dockerfile                          |      1.8 KB | Containerization build specification (Multi-stage Node+Python)
+
+[DIR]  docs/  (8 direct items)
+       Fungsi: Technical Documentation, Engineering Guides, and Forensic Audit Documents
+         ├── [DIR]  audit/
+         │     ├── ADVANCED_RAG_GAP_ANALYSIS.md   (     4.4 KB)
+         │     ├── AUDIT_PROGRESS.md              (     9.8 KB)
+         │     ├── BACKEND_API_AUDIT.md           (     7.1 KB)
+         │     ├── CODE_QUALITY_REVIEW.md         (     4.2 KB)
+         │     ├── DATABASE_STORAGE_AUDIT.md      (     7.6 KB)
+         │     ├── DEVELOPER_GUIDE.md             (     4.4 KB)
+         │     ├── FEATURE_INVENTORY.md           (    11.9 KB)
+         │     ├── FRONTEND_UX_AUDIT.md           (     7.4 KB)
+         ├── AUDIT_ARSITEKTUR_DAN_SISTEM_RAG_BPS.md (    33.9 KB)
+         ├── LAPORAN_EDUKASI_HASIL_AUDIT_MAGANG.md (    11.1 KB)
+         ├── LAPORAN_INFRAS_TEKNOLOGI_IT_BPS.md  (    26.0 KB)
+         ├── LAPORAN_KOMPREHENSIF_RAG_DAN_CHATBOT_BPS.md (    30.2 KB)
+         ├── LAPORAN_SISTEM_RAG_DAN_CHATBOT.md   (    17.3 KB)
+         ├── RAG3321_ENGINEERING_AUDIT_AND_IMPLEMENTATION_PLAN.md (    31.7 KB)
+         ├── [DIR]  superpowers/
+         │     ├── plans                          (     0.0 KB)
+
+[DIR]  frontend/  (9 direct items)
+       Fungsi: Modern Vue 3 + Tailwind CSS Single Page Application (Dual-Portal UI)
+         ├── [DIR]  dist/
+         │     ├── assets                         (     0.0 KB)
+         │     ├── index.html                     (     1.0 KB)
+         ├── index.html                          (     0.9 KB)
+         ├── [DIR]  node_modules/ (Excluded from export - 123 MB)
+         ├── package-lock.json                   (    72.2 KB)
+         ├── package.json                        (     0.6 KB)
+         ├── postcss.config.js                   (     0.1 KB)
+         ├── [DIR]  src/
+         │     ├── App.vue                        (     0.2 KB)
+         │     ├── layouts                        (     0.0 KB)
+         │     ├── lib                            (     0.0 KB)
+         │     ├── main.js                        (     0.2 KB)
+         │     ├── router.js                      (     3.3 KB)
+         │     ├── style.css                      (     0.6 KB)
+         │     ├── views                          (     0.0 KB)
+         ├── tailwind.config.js                  (     0.7 KB)
+         ├── vite.config.js                      (     0.3 KB)
+[FILE] LAPORAN_AUDIT_RAG_BPS_DEMAK.docx    |     45.8 KB | Comprehensive Technical Audit Report in Microsoft Word format
+[FILE] LAPORAN_FINAL_RAG_BPS_DEMAK.md      |     26.4 KB | Master technical report in Markdown format
+
+[DIR]  logs/  (10 direct items)
+       Fungsi: Application Runtime Log Files (Loguru daily rotation)
+[FILE] main.py                             |     33.2 KB | Master Pipeline Orchestrator (CLI modes: statis, all, test, pdf, query)
+
+[DIR]  modules/  (8 direct items)
+       Fungsi: Core Processing Pipelines (crawler, extraction, structuring, vectorization, storage, retrieval)
+         ├── __init__.py                         (     0.0 KB)
+         ├── [DIR]  extraction/
+         │     ├── __init__.py                    (     0.4 KB)
+         │     ├── pdf_pipeline.py                (     2.6 KB)
+         │     ├── table_cleaner.py               (    13.3 KB)
+         │     ├── table_extractor.py             (     7.8 KB)
+         │     ├── text_extractor.py              (     6.5 KB)
+         ├── [DIR]  ingestion/
+         │     ├── __init__.py                    (     0.2 KB)
+         │     ├── bps_api_client.py              (     9.5 KB)
+         │     ├── bps_scraper.py                 (    15.8 KB)
+         │     ├── registry.py                    (     9.2 KB)
+         ├── [DIR]  retrieval/
+         │     ├── __init__.py                    (     0.3 KB)
+         │     ├── entity_dictionary.py           (     3.0 KB)
+         │     ├── hybrid_search.py               (     4.7 KB)
+         ├── [DIR]  storage/
+         │     ├── __init__.py                    (     0.2 KB)
+         │     ├── doc_store.py                   (    17.3 KB)
+         │     ├── postgres_migrator.py           (     1.2 KB)
+         │     ├── postgres_schema.sql            (     3.3 KB)
+         │     ├── postgres_store.py              (     7.7 KB)
+         │     ├── vector_store.py                (    12.5 KB)
+         ├── [DIR]  structuring/
+         │     ├── __init__.py                    (     0.1 KB)
+         │     ├── json_builder.py                (     9.6 KB)
+         ├── [DIR]  vectorization/
+         │     ├── __init__.py                    (     0.1 KB)
+         │     ├── embedder.py                    (     7.9 KB)
+[FILE] README.md                           |      8.2 KB | Core project documentation and setup overview
+[FILE] requirements.txt                    |      0.9 KB | Python dependencies specification
+[FILE] run_dashboard.bat                   |      1.4 KB | Windows single-click launcher for backend & frontend
+[FILE] run_dashboard.sh                    |      0.6 KB | Linux/macOS launcher script
+[FILE] run_ingestion.py                    |      4.1 KB | Standalone ingestion script runner
+
+[DIR]  scripts/  (8 direct items)
+       Fungsi: Database initialization, migration, and maintenance utilities
+         ├── breakdown_large_dirs.py             (     0.6 KB)
+         ├── check_columns.py                    (     0.6 KB)
+         ├── check_db_details.py                 (     0.8 KB)
+         ├── check_pub_sample.py                 (     0.8 KB)
+         ├── generate_docx_report.py             (    29.2 KB)
+         ├── generate_project_structure_txt.py   (     6.4 KB)
+         ├── scan_inventory.py                   (     1.0 KB)
+         ├── verify_claims_db.py                 (     1.8 KB)
+[FILE] skills-lock.json                    |      1.5 KB | Agent skills lockfile
+[FILE] test_download_and_convert.py        |     12.8 KB | Verification test script for download & conversion pipeline
+[FILE] test_run.py                         |      9.6 KB | Integration test runner script
+
+[DIR]  tests/  (12 direct items)
+       Fungsi: Automated Test Suite (24 test cases, golden benchmarks, pytest)
+         ├── [DIR]  benchmarks/
+         │     ├── golden_dataset.json            (     7.7 KB)
+         │     ├── test_golden_benchmark.py       (     2.6 KB)
+         ├── test_backend_api_routers.py         (     3.3 KB)
+         ├── test_chatbot_integration.py         (     0.8 KB)
+         ├── test_embedder_cache.py              (     0.9 KB)
+         ├── test_extraction.py                  (     2.7 KB)
+         ├── test_hybrid_retrieval.py            (     0.9 KB)
+         ├── test_pipeline_e2e.py                (     4.0 KB)
+         ├── test_postgres_connection.py         (     0.3 KB)
+         ├── test_postgres_schema.py             (     0.8 KB)
+         ├── test_postgres_store.py              (     1.2 KB)
+         ├── test_statistical_semantics.py       (     2.3 KB)

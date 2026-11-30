@@ -68,4 +68,4 @@ def test_statistical_retrieval_benchmark(golden_cases, warmed_bot):
         assert resp["mode"] in ("rag_data", "conversational")
         assert resp["answer"] is not None
         # Allow network latency for live cloud LLM API calls
-        assert latency < 15.0
+        assert latency < 60.0
