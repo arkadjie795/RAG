@@ -49,6 +49,9 @@ class TableCleaner:
     _NUMERIC_TOKEN_RE = re.compile(r"^-?\d+(?:[\.,]\d+)*(?:\*|r)?$")
     _YEAR_TOKEN_RE = re.compile(r"^(?:19\d{2}|20\d{2}|2100)$")
     _COL_INDEX_TOKEN_RE = re.compile(r"^\(\d+\)$")
+    _WM_LETTERS = set("httpsdemakkabbpsgoid")
+    _STAT_SYMBOLS = ("-", "–", "—", "- ", "...", "…", "NA", "N/A", "na", "n/a", "%")
+    _EMBEDDED_TITLE_RE = re.compile(r"^(?:tabel|table)\s+\d+(?:\.\d+)*\b", re.IGNORECASE)
 
     @classmethod
     def normalize_merged_words(cls, text: str) -> str:
@@ -117,25 +120,71 @@ class TableCleaner:
         return False
 
     @classmethod
+    def _strip_leading_watermark_tokens(cls, s: str) -> str:
+        """
+        Strips leading scattered single-letter watermark tokens and punctuation
+        (e.g. 'd i . Informasi pelayanan tersedia' -> 'Informasi pelayanan tersedia')
+        when followed by a capitalized text token, while preserving real tokens like 'di' or 's/d'.
+        """
+        tokens = s.split()
+        if len(tokens) < 2:
+            return s
+
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if re.fullmatch(r"[./:_-]+", tok):
+                idx += 1
+            elif len(tok) == 1 and tok.islower() and tok in cls._WM_LETTERS:
+                idx += 1
+            else:
+                break
+
+        if idx == 0 or idx >= len(tokens):
+            return s
+
+        next_tok = tokens[idx]
+        if len(next_tok) >= 2 and next_tok[0].isupper() and any(ch.isalpha() for ch in next_tok[1:]):
+            return " ".join(tokens[idx:])
+        return s
+
+    @classmethod
     def clean_cell_text(cls, val: Any) -> str:
         """Removes internal newlines, watermark artifacts, and special noise from a cell."""
-        if val is None:
+        if val is None or (isinstance(val, float) and pd.isna(val)):
             return ""
-        s = str(val).strip()
-        s = re.sub(r"\s+", " ", s)
+
+        kept_lines: List[str] = []
+        for raw_ln in str(val).splitlines():
+            ln = re.sub(r"\s+", " ", raw_ln).strip()
+            if not ln:
+                continue
+            if ln in cls._STAT_SYMBOLS:
+                kept_lines.append(ln)
+                continue
+            if cls.is_watermark_noise(ln):
+                continue
+            ln = re.sub(r"https?://[^\s]+", "", ln, flags=re.IGNORECASE).strip()
+            ln = re.sub(r"demakkab\.bps\.go\.id", "", ln, flags=re.IGNORECASE).strip()
+            ln = re.sub(r"\bd_i__o_g\b", "", ln, flags=re.IGNORECASE).strip()
+            ln = cls._strip_leading_watermark_tokens(ln)
+            if ln and not cls.is_watermark_noise(ln):
+                kept_lines.append(ln)
+
+        s = re.sub(r"\s+", " ", " ".join(kept_lines)).strip()
+        if not s:
+            return ""
 
         # 1. Preserve official BPS statistical symbols
-        if s in ("-", "–", "—", "- ", "...", "…", "NA", "N/A", "na", "n/a", "%"):
+        if s in cls._STAT_SYMBOLS:
             return s
 
         # 2. Check pure watermark noise
         if cls.is_watermark_noise(s):
             return ""
 
-        # 3. Remove explicit watermark URL substrings
-        s = re.sub(r"https?://[^\s]+", "", s, flags=re.IGNORECASE).strip()
-        s = re.sub(r"demakkab\.bps\.go\.id", "", s, flags=re.IGNORECASE).strip()
-        s = re.sub(r"\bd_i__o_g\b", "", s, flags=re.IGNORECASE).strip()
+        # 3. Strip leading scattered watermark tokens after multiline join
+        s = cls._strip_leading_watermark_tokens(s)
 
         # 4. Strip stray short noise letters prefixing a number: e.g. 'i . 82,3' -> '82,3', '. s p18,0' -> '18,0'
         #    Preserve standard units and education levels (e.g. 'km2', 'm2', 'S1', 'D3')
@@ -144,11 +193,11 @@ class TableCleaner:
             if m_pref:
                 s = m_pref.group(1).strip()
 
-        # 5. Strip stray short noise letters suffixing a number: e.g. '82,3 o g .' -> '82,3'
-        m_suff = re.match(r"^(-?\d+[\d\.,]*)\s*[a-zA-Z\.\s/:]{1,6}$", s)
+        # 5. Strip stray short watermark letters suffixing a number: e.g. '82,3 o g .' -> '82,3'
+        m_suff = re.match(r"^(-?\d+[\d\.,]*)\s+([a-zA-Z\.\s/:]{1,6})$", s)
         if m_suff:
-            last_tok = s.split()[-1] if " " in s else ""
-            if last_tok.lower() not in {"kg", "ton", "ha", "km", "m", "th", "r"}:
+            suffix_part = m_suff.group(2).strip()
+            if suffix_part.lower() not in {"kg", "ton", "ha", "km", "m", "th", "r"} and cls.is_watermark_noise(suffix_part):
                 s = m_suff.group(1).strip()
 
         s = re.sub(r"\s+", " ", s).strip()
@@ -191,7 +240,18 @@ class TableCleaner:
         return False
 
     @classmethod
-    def detect_header_rows(cls, raw_matrix: List[List[Any]], max_scan: int = 4) -> int:
+    def _strip_embedded_title_row(cls, raw_matrix: List[List[Any]]) -> List[List[Any]]:
+        """Strips an embedded caption row (e.g. `['Tabel', '3.2 ...']`) from raw_matrix[0]."""
+        if not raw_matrix or len(raw_matrix) < 3:
+            return raw_matrix
+        joined = " ".join(cls.clean_cell_text(c) for c in raw_matrix[0] if c is not None)
+        joined = re.sub(r"\s+", " ", joined).strip()
+        if cls._EMBEDDED_TITLE_RE.match(joined):
+            return raw_matrix[1:]
+        return raw_matrix
+
+    @classmethod
+    def detect_header_rows(cls, raw_matrix: List[List[Any]], max_scan: int = 8) -> int:
         """
         Determines how many top rows constitute the multi-level header.
         """
@@ -244,15 +304,27 @@ class TableCleaner:
 
         # Step 1: Forward-fill headers horizontally for merged top headers
         df_header = pd.DataFrame(normalized_rows)
-        for r_idx in range(len(df_header)):
+        num_header_rows = len(df_header)
+        for r_idx in range(num_header_rows):
             curr_val = ""
             for c_idx in range(num_cols):
                 val = df_header.iloc[r_idx, c_idx]
                 if val:
                     if not re.match(r"^\(\d+\)$", val):
                         curr_val = val
-                elif curr_val:
-                    df_header.iloc[r_idx, c_idx] = curr_val
+                elif curr_val and c_idx > 0:
+                    same_parent = list(df_header.iloc[:r_idx, c_idx]) == list(df_header.iloc[:r_idx, c_idx - 1])
+                    has_sibling_below = any(
+                        df_header.iloc[r2, c_idx]
+                        and df_header.iloc[r2, c_idx - 1]
+                        and not re.match(r"^\(\d+\)$", df_header.iloc[r2, c_idx])
+                        and not re.match(r"^\(\d+\)$", df_header.iloc[r2, c_idx - 1])
+                        for r2 in range(r_idx + 1, num_header_rows)
+                    )
+                    if same_parent and has_sibling_below:
+                        df_header.iloc[r_idx, c_idx] = curr_val
+                    else:
+                        curr_val = ""
 
         # Step 2: Combine vertically
         final_headers: List[str] = []
@@ -548,6 +620,9 @@ class TableCleaner:
             return None
 
         if header_depth is None:
+            raw_matrix = cls._strip_embedded_title_row(raw_matrix)
+            if len(raw_matrix) < 2:
+                return None
             header_depth = cls.detect_header_rows(raw_matrix)
 
         header_rows = raw_matrix[:header_depth]
@@ -559,36 +634,44 @@ class TableCleaner:
         headers = cls.flatten_multi_index_headers(header_rows)
         num_cols = len(headers)
 
-        # Step 1: Expand embedded multiline rows (as observed in borderless tables)
+        # Step 1: Expand embedded multiline rows (ignoring watermark-only lines)
+        def _clean_multiline_cell(cell: Any) -> List[str]:
+            if cell is None:
+                return []
+            out: List[str] = []
+            for ln in str(cell).splitlines():
+                ln_s = re.sub(r"\s+", " ", ln).strip()
+                if ln_s and not cls.is_watermark_noise(ln_s):
+                    out.append(ln_s)
+            return out
+
         expanded_data_rows = []
         for r in data_rows:
-            multilines = [str(c).strip().split("\n") for c in r if c is not None]
-            max_lines = max((len(ml) for ml in multilines), default=1)
-            
-            if max_lines > 1:
-                # If all columns have multiple lines matching row count
-                if all(len(ml) == max_lines or len(ml) <= 1 for ml in multilines):
-                    for l_idx in range(max_lines):
-                        sub_row = []
-                        for c in r:
-                            c_lines = str(c).strip().split("\n") if c is not None else []
-                            val = c_lines[l_idx].strip() if l_idx < len(c_lines) else (c_lines[0].strip() if len(c_lines) == 1 else "")
-                            sub_row.append(val)
-                        if any(sub_row):
-                            expanded_data_rows.append(sub_row)
-                else:
-                    # One cell has all the lines (e.g. '1 Pilangwetan 558 2.395 4,29\n2 Kebonagung...')
-                    for c in r:
-                        if c is not None and "\n" in str(c):
-                            for line in str(c).strip().split("\n"):
-                                tokens = line.split()
-                                if len(tokens) >= num_cols and num_cols > 1:
-                                    cat = " ".join(tokens[:-(num_cols - 1)])
-                                    vals = tokens[-(num_cols - 1):]
-                                    expanded_data_rows.append([cat] + vals)
-                                else:
-                                    expanded_data_rows.append([line] + [""] * (num_cols - 1))
-                            break
+            cell_lines = [_clean_multiline_cell(c) for c in r]
+            max_lines = max((len(ml) for ml in cell_lines), default=1)
+            multi_cols = [i for i, ml in enumerate(cell_lines) if len(ml) > 1]
+
+            if max_lines > 1 and len(multi_cols) >= 2 and all(len(ml) == max_lines or len(ml) <= 1 for ml in cell_lines):
+                for l_idx in range(max_lines):
+                    sub_row = [
+                        ml[l_idx] if l_idx < len(ml) else (ml[0] if len(ml) == 1 else "")
+                        for ml in cell_lines
+                    ]
+                    if any(sub_row):
+                        expanded_data_rows.append(sub_row)
+            elif (
+                max_lines > 1
+                and len(multi_cols) == 1
+                and num_cols > 1
+                and all(len(cell_lines[i]) == 0 for i in range(len(cell_lines)) if i != multi_cols[0])
+                and all(len(ln.split()) >= num_cols for ln in cell_lines[multi_cols[0]])
+            ):
+                # One cell has all the packed lines (e.g. '1 Pilangwetan 558 2.395 4,29\n2 Kebonagung...')
+                for line in cell_lines[multi_cols[0]]:
+                    tokens = line.split()
+                    cat = " ".join(tokens[:-(num_cols - 1)])
+                    vals = tokens[-(num_cols - 1):]
+                    expanded_data_rows.append([cat] + vals)
             else:
                 expanded_data_rows.append(r)
 

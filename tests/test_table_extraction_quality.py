@@ -622,6 +622,182 @@ class TestTableExtractionQuality(unittest.TestCase):
             for call in mock_debug.call_args_list:
                 self.assertNotIn(secret_key, str(call[0][0]))
 
+    def test_clean_cell_text_strips_multiline_watermark_keeps_text(self):
+        self.assertEqual(
+            TableCleaner.clean_cell_text("/\n/\n:\nInformasi pelayanan tersedia"),
+            "Informasi pelayanan tersedia",
+        )
+        self.assertEqual(
+            TableCleaner.clean_cell_text("s\np\nKemudahan persyaratan pelayanan"),
+            "Kemudahan persyaratan pelayanan",
+        )
+        self.assertEqual(
+            TableCleaner.clean_cell_text("d i . Informasi pelayanan tersedia"),
+            "Informasi pelayanan tersedia",
+        )
+        # Preserve single uppercase column headers, statistical symbols, and real Indonesian tokens
+        self.assertEqual(TableCleaner.clean_cell_text("L"), "L")
+        self.assertEqual(TableCleaner.clean_cell_text("P"), "P")
+        self.assertEqual(TableCleaner.clean_cell_text("-"), "-")
+        self.assertEqual(TableCleaner.clean_cell_text("..."), "...")
+        self.assertEqual(TableCleaner.clean_cell_text("di Kabupaten Demak"), "di Kabupaten Demak")
+        self.assertEqual(TableCleaner.clean_cell_text("s/d Januari"), "s/d Januari")
+
+    def test_strip_embedded_title_row_extracts_clean_headers(self):
+        raw_skd_p52 = [
+            [
+                "Tabel",
+                "3.2 Tingkat Kepentingan, Tingkat Kepuas\nAtribut Pelayanan di PST BPS Kabupa",
+                "an, dan Gap\nten Demak",
+                "Pelayanan M",
+                "enurut",
+            ],
+            ["No.", "Atribut Pelayanan", "Kepentingan", "Kepuasan", "Gap"],
+            ["1.", "/\n/\n:\nInformasi pelayanan tersedia", "9,25", "9,30", "0,05"],
+            ["2.", "s\np\nKemudahan persyaratan pelayanan", "9,45", "9,35", "-0,10"],
+            ["3.", "d i . Kesesuaian produk pelayanan", "9,42", "9,35", "-0,07"],
+        ]
+        df = TableCleaner.clean_table_dataframe(raw_skd_p52)
+        self.assertIsNotNone(df)
+        self.assertEqual(
+            list(df.columns),
+            ["No", "Atribut_Pelayanan", "Kepentingan", "Kepuasan", "Gap"],
+        )
+        self.assertEqual(len(df), 3)
+        self.assertEqual(df.iloc[0]["Atribut_Pelayanan"], "Informasi pelayanan tersedia")
+        self.assertEqual(df.iloc[1]["Atribut_Pelayanan"], "Kemudahan persyaratan pelayanan")
+        self.assertEqual(df.iloc[2]["Atribut_Pelayanan"], "Kesesuaian produk pelayanan")
+        self.assertEqual(df.iloc[0]["Kepentingan"], 9.25)
+        self.assertEqual(df.iloc[1]["Gap"], -0.1)
+
+    def test_extract_caption_supports_standalone_tabel_num_line(self):
+        cap = BPSTableExtractor._extract_caption_from_text(
+            "Tabel 2.9\nPersentase Penduduk Bekerja menurut Lapangan Pekerjaan\n(1) (2)"
+        )
+        self.assertEqual(
+            cap,
+            "Tabel 2.9 Persentase Penduduk Bekerja menurut Lapangan Pekerjaan",
+        )
+        cap_1_1 = BPSTableExtractor._extract_caption_from_text(
+            "Tabel 1.1\nPenduduk Usia Kerja\nKabupaten Demak, 2025"
+        )
+        self.assertEqual(
+            cap_1_1,
+            "Tabel 1.1 Penduduk Usia Kerja Kabupaten Demak, 2025",
+        )
+        self.assertTrue(
+            BPSTableExtractor._has_table_caption("Tabel 2.9\nPersentase Penduduk Bekerja")
+        )
+
+    def test_rect_ruled_indesign_table_excludes_narrative_below(self):
+        extractor = BPSTableExtractor()
+        # Profil Ketenagakerjaan 2025 p.33 style horizontal InDesign rects (with 2.6pt gaps)
+        rects = [
+            {"x0": 84.8, "x1": 189.2, "top": 108.9, "bottom": 110.3, "width": 104.4, "height": 1.4},
+            {"x0": 191.8, "x1": 333.2, "top": 108.9, "bottom": 110.3, "width": 141.4, "height": 1.4},
+            {"x0": 335.8, "x1": 405.2, "top": 108.9, "bottom": 110.3, "width": 69.4, "height": 1.4},
+            {"x0": 84.8, "x1": 189.2, "top": 110.9, "bottom": 111.5, "width": 104.4, "height": 0.6},
+            {"x0": 191.8, "x1": 333.2, "top": 110.9, "bottom": 111.5, "width": 141.4, "height": 0.6},
+            {"x0": 335.8, "x1": 405.2, "top": 110.9, "bottom": 111.5, "width": 69.4, "height": 0.6},
+            {"x0": 189.2, "x1": 261.2, "top": 126.9, "bottom": 127.3, "width": 72.0, "height": 0.4},
+            {"x0": 261.6, "x1": 333.2, "top": 126.9, "bottom": 127.3, "width": 71.6, "height": 0.4},
+            {"x0": 84.8, "x1": 189.2, "top": 144.9, "bottom": 145.3, "width": 104.4, "height": 0.4},
+            {"x0": 189.6, "x1": 261.2, "top": 144.9, "bottom": 145.3, "width": 71.6, "height": 0.4},
+            {"x0": 261.6, "x1": 333.2, "top": 144.9, "bottom": 145.3, "width": 71.6, "height": 0.4},
+            {"x0": 333.6, "x1": 405.2, "top": 144.9, "bottom": 145.3, "width": 71.6, "height": 0.4},
+            {"x0": 84.8, "x1": 189.2, "top": 155.7, "bottom": 156.1, "width": 104.4, "height": 0.4},
+            {"x0": 189.6, "x1": 261.2, "top": 155.7, "bottom": 156.1, "width": 71.6, "height": 0.4},
+            {"x0": 261.6, "x1": 333.2, "top": 155.7, "bottom": 156.1, "width": 71.6, "height": 0.4},
+            {"x0": 333.6, "x1": 405.2, "top": 155.7, "bottom": 156.1, "width": 71.6, "height": 0.4},
+            {"x0": 84.8, "x1": 189.2, "top": 212.9, "bottom": 213.3, "width": 104.4, "height": 0.4},
+            {"x0": 189.6, "x1": 405.2, "top": 212.9, "bottom": 213.3, "width": 215.6, "height": 0.4},
+            {"x0": 84.2, "x1": 189.2, "top": 231.3, "bottom": 231.9, "width": 105.0, "height": 0.6},
+            {"x0": 191.2, "x1": 261.2, "top": 231.3, "bottom": 231.9, "width": 70.0, "height": 0.6},
+            {"x0": 263.2, "x1": 333.2, "top": 231.3, "bottom": 231.9, "width": 70.0, "height": 0.6},
+            {"x0": 335.2, "x1": 405.2, "top": 231.3, "bottom": 231.9, "width": 70.0, "height": 0.6},
+            {"x0": 84.2, "x1": 189.2, "top": 232.5, "bottom": 233.9, "width": 105.0, "height": 1.4},
+            {"x0": 191.2, "x1": 261.2, "top": 232.5, "bottom": 233.9, "width": 70.0, "height": 1.4},
+            {"x0": 263.2, "x1": 333.2, "top": 232.5, "bottom": 233.9, "width": 70.0, "height": 1.4},
+            {"x0": 335.2, "x1": 405.2, "top": 232.5, "bottom": 233.9, "width": 70.0, "height": 1.4},
+        ]
+        all_words = [
+            # Caption above table
+            {"text": "Tabel", "x0": 227.5, "x1": 248.9, "top": 70.0},
+            {"text": "2.9", "x0": 251.0, "x1": 262.4, "top": 70.0},
+            {"text": "Persentase", "x0": 127.8, "x1": 171.7, "top": 81.4},
+            {"text": "Penduduk", "x0": 173.9, "x1": 213.5, "top": 81.4},
+            # Table headers
+            {"text": "Jenis", "x0": 236.7, "x1": 255.5, "top": 115.6},
+            {"text": "Kelamin", "x0": 257.6, "x1": 286.3, "top": 115.6},
+            {"text": "Sektor", "x0": 107.4, "x1": 130.5, "top": 124.6},
+            {"text": "pekerjaan", "x0": 132.4, "x1": 166.9, "top": 124.6},
+            {"text": "Jumlah", "x0": 356.5, "x1": 382.3, "top": 124.6},
+            {"text": "Laki-laki", "x0": 212.4, "x1": 242.1, "top": 132.4},
+            {"text": "Perempuan", "x0": 277.2, "x1": 317.5, "top": 132.4},
+            {"text": "(1)", "x0": 132.6, "x1": 141.7, "top": 146.8},
+            {"text": "(2)", "x0": 222.6, "x1": 231.7, "top": 146.8},
+            {"text": "(3)", "x0": 292.9, "x1": 301.9, "top": 146.8},
+            {"text": "(4)", "x0": 364.9, "x1": 373.9, "top": 146.8},
+            # Table rows
+            {"text": "Pertanian", "x0": 120.0, "x1": 151.7, "top": 162.0},
+            {"text": "23,23", "x0": 218.6, "x1": 237.2, "top": 162.0},
+            {"text": "19,16", "x0": 290.7, "x1": 309.2, "top": 162.0},
+            {"text": "21,56", "x0": 362.7, "x1": 381.2, "top": 162.0},
+            {"text": "Manufaktur", "x0": 118.6, "x1": 155.6, "top": 180.8},
+            {"text": "43,91", "x0": 218.6, "x1": 237.2, "top": 180.8},
+            {"text": "32,59", "x0": 290.7, "x1": 309.2, "top": 180.8},
+            {"text": "39,27", "x0": 362.7, "x1": 381.2, "top": 180.8},
+            {"text": "Jasa", "x0": 120.0, "x1": 135.5, "top": 199.8},
+            {"text": "32,87", "x0": 218.6, "x1": 237.2, "top": 199.8},
+            {"text": "48,25", "x0": 290.7, "x1": 309.2, "top": 199.8},
+            {"text": "39,18", "x0": 362.7, "x1": 381.2, "top": 199.8},
+            {"text": "Jumlah", "x0": 124.2, "x1": 150.1, "top": 218.4},
+            {"text": "100,00", "x0": 213.2, "x1": 235.9, "top": 218.4},
+            {"text": "100,00", "x0": 285.2, "x1": 307.9, "top": 218.4},
+            {"text": "100,00", "x0": 357.3, "x1": 380.0, "top": 218.4},
+            # Narrative section below table (must be excluded)
+            {"text": "2.4.5.", "x0": 56.8, "x1": 81.3, "top": 249.3},
+            {"text": "Status", "x0": 92.8, "x1": 122.7, "top": 249.3},
+            {"text": "Pekerjaan", "x0": 125.0, "x1": 168.0, "top": 249.3},
+        ]
+
+        def crop_fn(bb):
+            crop_mock = MagicMock()
+            crop_mock.extract_words.return_value = [
+                w for w in all_words
+                if w["x0"] >= bb[0] and w["x1"] <= bb[2] and w["top"] >= bb[1] and w["top"] <= bb[3]
+            ]
+            return crop_mock
+
+        mock_page = MagicMock()
+        mock_page.width = 498.9
+        mock_page.height = 708.7
+        mock_page.lines = []
+        mock_page.rects = rects
+        mock_page.extract_words.return_value = all_words
+        mock_page.crop.side_effect = crop_fn
+
+        bbox = extractor._find_rect_ruled_table_bbox(mock_page)
+        self.assertIsNotNone(bbox)
+        self.assertGreaterEqual(bbox[1], 100.0)
+        self.assertLess(bbox[3], 249.3)
+
+        rect_res = extractor._extract_rect_ruled_table(mock_page, bbox=bbox)
+        self.assertIsNotNone(rect_res)
+        raw_mat, h_depth = rect_res
+        df = TableCleaner.clean_table_dataframe(raw_mat, header_depth=h_depth)
+        self.assertIsNotNone(df)
+        self.assertEqual(
+            list(df.columns),
+            ["Sektor_pekerjaan", "Jenis_Kelamin_Laki_laki", "Jenis_Kelamin_Perempuan", "Jumlah"],
+        )
+        self.assertEqual(df["Sektor_pekerjaan"].tolist(), ["Pertanian", "Manufaktur", "Jasa", "Jumlah"])
+        self.assertEqual(df.iloc[0]["Jenis_Kelamin_Laki_laki"], 23.23)
+        # Narrative below must not appear anywhere in extracted dataframe
+        joined_text = " ".join(str(v) for row in df.values for v in row)
+        self.assertNotIn("2.4.5", joined_text)
+        self.assertNotIn("Status", joined_text)
+
 
 if __name__ == "__main__":
     unittest.main()

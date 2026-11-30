@@ -140,7 +140,13 @@ class BPSTableExtractor:
                 prev_band = cls._word_band_index(prev["_last_word"], col_bands)
                 curr_band = cls._word_band_index(w, col_bands)
                 if prev_band != curr_band:
-                    should_merge = False
+                    pbx0, pbx1 = col_bands[prev_band]
+                    cbx0, cbx1 = col_bands[curr_band]
+                    prev_inside = prev["_last_word"]["x0"] >= pbx0 - 2.0 and prev["_last_word"]["x1"] <= pbx1 + 2.0
+                    curr_inside = w["x0"] >= cbx0 - 2.0 and w["x1"] <= cbx1 + 2.0
+                    single_char_code = len(w["text"].strip()) <= 1 or len(prev["text"].strip()) <= 1
+                    if (prev_inside and curr_inside) or single_char_code or prev_is_val or curr_is_val:
+                        should_merge = False
 
             if should_merge:
                 prev["text"] = f"{prev['text']} {w['text']}".strip()
@@ -455,7 +461,7 @@ class BPSTableExtractor:
         return heuristic_matrix if raw_col_count is None else None
 
     _SPLIT_CAPTION_NUM_RE = re.compile(r"^\d+(?:\.\d+)+\.?$")
-    _CAPTION_STOP_RE = re.compile(r"^(?:Table|Tabel|Sumber|Source|Catatan|Note)\b|^\(\d+\)$", re.IGNORECASE)
+    _CAPTION_STOP_RE = re.compile(r"^(?:Table|Tabel|Sumber|Source|Catatan|Note)\b|^(?:\(\d+\)\s*)+$", re.IGNORECASE)
 
     @classmethod
     def _has_table_caption(cls, text: str) -> bool:
@@ -476,18 +482,47 @@ class BPSTableExtractor:
     def _extract_caption_from_text(cls, text: str) -> str:
         """
         Extracts a normalized BPS table caption from above-table or page text, supporting
-        both single-line (`Tabel 2.1 ...`) and 2-column split-line (`Tabel <title>\\n4.2.2\\n<rest>`) formats.
+        single-line (`Tabel 2.1 ...`), standalone (`Tabel 2.9\\n<title>`), and
+        2-column split-line (`Tabel <title>\\n4.2.2\\n<rest>`) formats.
         """
         if not text or not text.strip():
             return ""
 
         lines = [l.strip() for l in text.splitlines() if l.strip()]
 
-        # 1. Single-line BPS caption (`Tabel 2.1 ...` or `Table 2.1 ...`)
+        # 1a. Line-start caption (`Tabel 2.9` standalone or `Tabel 2.1 <title>`)
+        #     Prefer Indonesian 'Tabel' over English 'Table' if both appear
+        line_start_re = re.compile(
+            r"^(Tabel|Table)\s+(\d+(?:\.\d+)*)(?![\d.])\.?\s*[:\.]?\s*(.*)$",
+            re.IGNORECASE,
+        )
+        for pref_kw in ("tabel", "table"):
+            for i, ln in enumerate(lines):
+                m_start = line_start_re.match(ln)
+                if not m_start or m_start.group(1).lower() != pref_kw:
+                    continue
+                kw = m_start.group(1)
+                num = m_start.group(2)
+                rest = m_start.group(3).strip()
+                parts = [f"{kw} {num}", rest] if rest else [f"{kw} {num}"]
+                max_cont = 3 if not rest else 2
+                for k in range(i + 1, min(i + 1 + max_cont, len(lines))):
+                    nxt = lines[k]
+                    if cls._CAPTION_STOP_RE.match(nxt) or TableCleaner.is_watermark_noise(nxt):
+                        break
+                    parts.append(nxt)
+                if len(parts) > 1 or rest:
+                    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+        # 1b. Mid-line BPS caption (`... Tabel 2.1 <title>`)
         for i, ln in enumerate(lines):
-            m_single = re.search(r"\b(Tabel|Table)\s+(\d+(?:\.\d+)*\.?)\s*[:\.]?\s*(.+)$", ln, re.IGNORECASE)
+            m_single = re.search(
+                r"\b(Tabel|Table)\s+(\d+(?:\.\d+)*)(?![\d.])\.?\s*[:\.]?\s*(.+)$",
+                ln,
+                re.IGNORECASE,
+            )
             if m_single:
-                parts = [f"{m_single.group(1)} {m_single.group(2).rstrip('.')} {m_single.group(3)}"]
+                parts = [f"{m_single.group(1)} {m_single.group(2)} {m_single.group(3)}"]
                 for k in range(i + 1, min(i + 3, len(lines))):
                     nxt = lines[k]
                     if cls._CAPTION_STOP_RE.match(nxt) or TableCleaner.is_watermark_noise(nxt):
@@ -617,6 +652,128 @@ class BPSTableExtractor:
             "sumber": source,
             "catatan": notes
         }
+
+    def _find_rect_ruled_table_bboxes(
+        self,
+        clean_page: Any,
+    ) -> List[Tuple[float, float, float, float]]:
+        """
+        Detects bounding boxes of Adobe InDesign rect-ruled tables whose horizontal borders
+        are thin rectangles (`width >= 15`, `height <= 5`) with small column gaps (~2.6pt),
+        splitting multiple tables on a page at double-rule borders or intermediate captions.
+        """
+        rects = getattr(clean_page, "rects", None) or []
+        h_rects: List[Dict[str, float]] = []
+        for r in rects:
+            x0 = float(r.get("x0", 0.0))
+            x1 = float(r.get("x1", x0))
+            top = float(r.get("top", 0.0))
+            bottom = float(r.get("bottom", top))
+            w = float(r.get("width", x1 - x0))
+            h = float(r.get("height", bottom - top))
+            if w >= 15.0 and h <= 5.0:
+                h_rects.append({"x0": x0, "x1": x1, "top": top, "bottom": bottom})
+
+        if len(h_rects) < 2:
+            return []
+
+        # Group horizontal rule segments into rule bands by vertical proximity
+        rule_bands: List[Dict[str, Any]] = []
+        for r in sorted(h_rects, key=lambda item: (item["top"], item["x0"])):
+            if not rule_bands or (r["top"] - rule_bands[-1]["max_top"]) > 4.0:
+                rule_bands.append({
+                    "min_top": r["top"],
+                    "max_top": r["top"],
+                    "bottom": r["bottom"],
+                    "x0": r["x0"],
+                    "x1": r["x1"],
+                })
+            else:
+                b = rule_bands[-1]
+                b["max_top"] = max(b["max_top"], r["top"])
+                b["bottom"] = max(b["bottom"], r["bottom"])
+                b["x0"] = min(b["x0"], r["x0"])
+                b["x1"] = max(b["x1"], r["x1"])
+
+        for b in rule_bands:
+            b["top"] = b["min_top"]
+            b["is_double"] = (b["max_top"] - b["min_top"]) >= 0.8
+
+        if len(rule_bands) < 2:
+            return []
+
+        words = self._safe_extract_words(clean_page, x_tolerance=2, y_tolerance=3)
+
+        def _has_caption_between(y_start: float, y_end: float) -> bool:
+            between = [w for w in words if y_start < float(w.get("top", 0.0)) < y_end]
+            for idx, w in enumerate(between):
+                if re.match(r"^(?:Tabel|Table)$", str(w.get("text", "")), re.IGNORECASE):
+                    if idx + 1 < len(between) and re.match(r"^\d+(?:\.\d+)*\.?$", str(between[idx + 1].get("text", ""))):
+                        return True
+            return False
+
+        # Partition rule bands into separate table clusters
+        clusters: List[List[Dict[str, Any]]] = []
+        current: List[Dict[str, Any]] = []
+        for band in rule_bands:
+            if not current:
+                current = [band]
+                continue
+            if (band["top"] - current[-1]["bottom"]) >= 30.0 and _has_caption_between(current[-1]["bottom"], band["top"]):
+                clusters.append(current)
+                current = [band]
+                continue
+            current.append(band)
+            if len(current) >= 2 and band["is_double"] and (band["top"] - current[0]["bottom"]) >= 20.0:
+                clusters.append(current)
+                current = []
+        if current:
+            clusters.append(current)
+
+        page_w = float(getattr(clean_page, "width", 1000.0))
+        page_h = float(getattr(clean_page, "height", 1000.0))
+        pad = 2.0
+        bboxes: List[Tuple[float, float, float, float]] = []
+        for cluster in clusters:
+            if len(cluster) < 2:
+                continue
+            x0 = max(0.0, min(b["x0"] for b in cluster) - pad)
+            top = max(0.0, cluster[0]["top"] - pad)
+            x1 = min(page_w, max(b["x1"] for b in cluster) + pad)
+            bottom = min(page_h, cluster[-1]["bottom"] + pad)
+            if (bottom - top) >= 30.0 and (x1 - x0) >= 80.0:
+                bboxes.append((x0, top, x1, bottom))
+        return bboxes
+
+    def _find_rect_ruled_table_bbox(
+        self,
+        clean_page: Any,
+    ) -> Optional[Tuple[float, float, float, float]]:
+        """Returns the primary InDesign rect-ruled table bounding box on the page, if any."""
+        bboxes = self._find_rect_ruled_table_bboxes(clean_page)
+        return bboxes[0] if bboxes else None
+
+    def _extract_rect_ruled_table(
+        self,
+        clean_page: Any,
+        bbox: Optional[Tuple[float, float, float, float]] = None,
+    ) -> Optional[Tuple[List[List[Any]], int]]:
+        """
+        Extracts a rect-ruled InDesign table bounded strictly by its horizontal rule bbox
+        so narrative sections below are excluded and columns are reconstructed from word positions.
+        """
+        target_bbox = bbox if bbox is not None else self._find_rect_ruled_table_bbox(clean_page)
+        if target_bbox is None:
+            return None
+
+        matrix = self._split_merged_columns_from_words(clean_page, bbox=target_bbox)
+        if not matrix or len(matrix) < 3:
+            return None
+
+        header_depth = TableCleaner.detect_header_rows(matrix)
+        if header_depth >= len(matrix):
+            return None
+        return matrix, header_depth
 
     def _extract_borderless_table(self, clean_page: pdfplumber.page.Page) -> Optional[List[List[Any]]]:
         """
@@ -832,8 +989,39 @@ class BPSTableExtractor:
                                 logger.debug(f"Failed grid extraction on p{page_num}: {tbl_err}")
                                 continue
 
-                    # 2. If no valid table was extracted via grid lines, but page has an official Table title:
-                    # Fallback to borderless table extractor
+                    # 2. If no valid table was extracted via grid lines, try InDesign rect-ruled extractor
+                    #    before falling back to legacy borderless line-clustering extractor
+                    if not page_table_added and has_table_title:
+                        rect_bboxes = self._find_rect_ruled_table_bboxes(clean_page)
+                        for r_idx, r_bbox in enumerate(rect_bboxes):
+                            try:
+                                context = self._extract_table_context(clean_page, r_bbox)
+                                if not context["judul_tabel"].strip():
+                                    continue
+                                rect_res = self._extract_rect_ruled_table(clean_page, bbox=r_bbox)
+                                if not rect_res:
+                                    continue
+                                raw_mat, h_depth = rect_res
+                                cleaned_df = self.cleaner.clean_table_dataframe(raw_mat, header_depth=h_depth)
+                                if cleaned_df is not None and self.cleaner.is_valid_statistical_table(cleaned_df, context["judul_tabel"]):
+                                    extracted_tables.append({
+                                        "tabel_id": f"p{page_num}_t{r_idx + 1}",
+                                        "halaman": page_num,
+                                        "judul_tabel": context["judul_tabel"],
+                                        "satuan": context["satuan"],
+                                        "sumber": context["sumber"],
+                                        "catatan": context["catatan"],
+                                        "kolom": list(cleaned_df.columns),
+                                        "jumlah_baris": len(cleaned_df),
+                                        "dataframe": cleaned_df,
+                                        "records": cleaned_df.to_dict(orient="records"),
+                                        "bbox": r_bbox,
+                                    })
+                                    page_table_added = True
+                            except Exception as rect_err:
+                                logger.debug(f"Failed rect-ruled extraction on p{page_num}: {rect_err}")
+
+                    # 3. Fallback to legacy borderless table extractor
                     if not page_table_added and has_table_title:
                         try:
                             context = self._extract_table_context(clean_page)
