@@ -36,6 +36,210 @@ class BPSTableExtractor:
                 return False
         return True
 
+    @staticmethod
+    def _safe_extract_text(page_or_crop: Any, layout: bool = False, x_tolerance: int = 2) -> str:
+        """Extracts text with x_tolerance=2 when supported, falling back gracefully for mocks/older APIs."""
+        try:
+            return page_or_crop.extract_text(layout=layout, x_tolerance=x_tolerance) or ""
+        except TypeError:
+            return page_or_crop.extract_text(layout=layout) or ""
+
+    @staticmethod
+    def _safe_extract_words(page_or_crop: Any, x_tolerance: int = 2, y_tolerance: int = 3) -> List[Dict[str, Any]]:
+        """Extracts word bounding boxes with tight x_tolerance, falling back gracefully if unsupported."""
+        try:
+            words = page_or_crop.extract_words(x_tolerance=x_tolerance, y_tolerance=y_tolerance)
+        except TypeError:
+            words = page_or_crop.extract_words()
+        return words if isinstance(words, list) else []
+
+    @staticmethod
+    def _has_merged_numeric_cells(raw_matrix: List[List[Any]]) -> bool:
+        """Returns True if >= 2 data rows contain cells with 3+ space-separated numeric tokens."""
+        if not raw_matrix or len(raw_matrix) < 3:
+            return False
+        header_depth = TableCleaner.detect_header_rows(raw_matrix)
+        data_rows = raw_matrix[header_depth:]
+        if len(data_rows) < 2:
+            return False
+
+        rows_with_merged = 0
+        for row in data_rows:
+            has_merged = False
+            for cell in row:
+                if cell is None:
+                    continue
+                tokens = str(cell).strip().split()
+                if len(tokens) < 3:
+                    continue
+                num_count = sum(1 for tok in tokens if TableCleaner._NUMERIC_TOKEN_RE.match(tok))
+                if num_count >= 3:
+                    has_merged = True
+                    break
+            if has_merged:
+                rows_with_merged += 1
+                if rows_with_merged >= 2:
+                    return True
+        return False
+
+    @staticmethod
+    def _merge_line_words_into_segments(line_words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Merges contiguous non-numeric words within the same cell while preserving separate numeric columns."""
+        segments: List[Dict[str, Any]] = []
+        for w in sorted(line_words, key=lambda item: item["x0"]):
+            if not segments:
+                segments.append(dict(w))
+                continue
+            prev = segments[-1]
+            gap = w["x0"] - prev["x1"]
+            prev_last_tok = prev["text"].split()[-1]
+            prev_is_num = bool(TableCleaner._NUMERIC_TOKEN_RE.match(prev_last_tok))
+            curr_is_num = bool(TableCleaner._NUMERIC_TOKEN_RE.match(w["text"]))
+
+            should_merge = False
+            if prev_is_num and curr_is_num:
+                should_merge = prev.get("has_x1", True) and w.get("has_x1", True) and gap <= 2.0
+            elif curr_is_num or prev_is_num:
+                should_merge = prev.get("has_x1", True) and w.get("has_x1", True) and gap <= 5.0
+            else:
+                should_merge = gap <= 10.0
+
+            if should_merge:
+                prev["text"] = f"{prev['text']} {w['text']}".strip()
+                prev["x1"] = max(prev["x1"], w["x1"])
+                prev["has_x1"] = prev.get("has_x1", False) and w.get("has_x1", False)
+            else:
+                segments.append(dict(w))
+
+        for seg in segments:
+            seg["xc"] = (seg["x0"] + seg["x1"]) / 2.0
+        return segments
+
+    def _split_merged_columns_from_words(
+        self,
+        page: Any,
+        bbox: Optional[Tuple[float, float, float, float]] = None,
+    ) -> Optional[List[List[Any]]]:
+        """
+        Recovers separate columns from word coordinates inside a table bbox when
+        line-based table extraction collapsed semi-bordered numeric columns.
+        """
+        cropped = page.crop(bbox) if bbox is not None else page
+        words = self._safe_extract_words(cropped, x_tolerance=2, y_tolerance=3)
+
+        clean_words: List[Dict[str, Any]] = []
+        for w in words:
+            txt = str(w.get("text", "")).strip()
+            if not txt:
+                continue
+            if "demakkab.bps.go.id" in txt.lower() or re.search(r"https?://", txt, re.IGNORECASE):
+                continue
+            x0 = float(w["x0"])
+            has_x1 = "x1" in w and w["x1"] is not None
+            x1 = float(w["x1"]) if has_x1 else x0 + max(len(txt) * 4.0, 4.0)
+            clean_words.append({
+                "text": txt,
+                "x0": x0,
+                "x1": x1,
+                "top": float(w["top"]),
+                "has_x1": has_x1,
+            })
+
+        if len(clean_words) >= 4:
+            # Group words into horizontal lines
+            raw_lines: List[Dict[str, Any]] = []
+            for w in sorted(clean_words, key=lambda item: (item["top"], item["x0"])):
+                if not raw_lines or abs(w["top"] - raw_lines[-1]["top"]) > 4.0:
+                    raw_lines.append({"top": w["top"], "words": [w]})
+                else:
+                    raw_lines[-1]["words"].append(w)
+                    raw_lines[-1]["top"] = sum(it["top"] for it in raw_lines[-1]["words"]) / len(raw_lines[-1]["words"])
+
+            if len(raw_lines) >= 2:
+                line_segments = [self._merge_line_words_into_segments(ln["words"]) for ln in raw_lines]
+
+                # Build column x-intervals from body rows (rows containing numeric tokens)
+                body_indices = [
+                    idx for idx, segs in enumerate(line_segments)
+                    if len(segs) >= 2 and any(
+                        TableCleaner._NUMERIC_TOKEN_RE.match(tok)
+                        for seg in segs for tok in seg["text"].split()
+                    )
+                ]
+                if len(body_indices) < 2:
+                    body_indices = [idx for idx, segs in enumerate(line_segments) if len(segs) >= 2]
+
+                first_body_idx = body_indices[0] if body_indices else 1
+                body_segs = sorted(
+                    [seg for idx in body_indices for seg in line_segments[idx]],
+                    key=lambda s: (s["x0"], s["x1"]),
+                )
+
+                col_bands: List[List[float]] = []
+                for seg in body_segs:
+                    if not col_bands or seg["x0"] > col_bands[-1][1] + 2.0:
+                        col_bands.append([seg["x0"], seg["x1"]])
+                    else:
+                        col_bands[-1][1] = max(col_bands[-1][1], seg["x1"])
+
+                if len(col_bands) >= 2:
+                    num_cols = len(col_bands)
+                    matrix: List[List[Any]] = []
+                    for l_idx, segs in enumerate(line_segments):
+                        row = ["" for _ in range(num_cols)]
+                        is_header_line = l_idx < first_body_idx
+                        for seg in segs:
+                            overlaps = [
+                                (i, min(seg["x1"], bx1) - max(seg["x0"], bx0))
+                                for i, (bx0, bx1) in enumerate(col_bands)
+                                if min(seg["x1"], bx1) - max(seg["x0"], bx0) >= -2.0
+                            ]
+                            if overlaps:
+                                if is_header_line:
+                                    col_idx = overlaps[0][0]
+                                else:
+                                    col_idx = max(overlaps, key=lambda pair: pair[1])[0]
+                            else:
+                                col_idx = min(
+                                    range(num_cols),
+                                    key=lambda i: abs(((col_bands[i][0] + col_bands[i][1]) / 2.0) - seg["xc"]),
+                                )
+                            row[col_idx] = f"{row[col_idx]} {seg['text']}".strip() if row[col_idx] else seg["text"]
+                        if any(row):
+                            matrix.append(row)
+
+                    if len(matrix) >= 3 and len(matrix[0]) >= 2:
+                        return matrix
+
+        # Fallback to pdfplumber text-strategy vertical splitting if supported
+        if hasattr(cropped, "find_tables"):
+            try:
+                text_tables = cropped.find_tables(
+                    table_settings={
+                        "vertical_strategy": "text",
+                        "horizontal_strategy": "lines",
+                        "text_x_tolerance": 2,
+                        "snap_tolerance": 3,
+                        "join_tolerance": 3,
+                    }
+                )
+                if isinstance(text_tables, list) and text_tables:
+                    best_mat = None
+                    for t in text_tables:
+                        try:
+                            mat = t.extract(x_tolerance=2)
+                        except TypeError:
+                            mat = t.extract()
+                        if mat and len(mat) >= 3 and mat[0]:
+                            if best_mat is None or len(mat[0]) > len(best_mat[0]):
+                                best_mat = mat
+                    if best_mat:
+                        return best_mat
+            except Exception as err:
+                logger.debug(f"Text-strategy column split fallback failed: {err}")
+
+        return None
+
     def _extract_table_context(
         self, 
         page: pdfplumber.page.Page, 
@@ -57,7 +261,7 @@ class BPSTableExtractor:
             bottom = page_height - 90.0
 
         # 1. Look for Table Title above the table (top region: y in [0, top])
-        table_title = "Tabel Statistik"
+        table_title = ""
         unit = "N/A"
         above_text = ""
 
@@ -66,7 +270,7 @@ class BPSTableExtractor:
         if crop_top_y1 > crop_top_y0:
             try:
                 above_crop = page.crop((0, crop_top_y0, page_width, crop_top_y1))
-                above_text = above_crop.extract_text(layout=False) or ""
+                above_text = self._safe_extract_text(above_crop, layout=False, x_tolerance=2)
             except Exception as e:
                 logger.debug(f"Above table crop skipped: {e}")
 
@@ -80,14 +284,23 @@ class BPSTableExtractor:
             table_title = re.sub(r"\s+", " ", title_match.group(0)).strip()
         else:
             # Fallback to the whole page text searching for Tabel pattern
-            full_txt = page.extract_text(layout=False) or ""
+            full_txt = self._safe_extract_text(page, layout=False, x_tolerance=2)
             page_title_match = re.search(r"(Tabel|Table)\s+[\d\.]+\s*[:\.]?\s*[^\n]+", full_txt, re.IGNORECASE)
             if page_title_match:
                 table_title = re.sub(r"\s+", " ", page_title_match.group(0)).strip()
             else:
                 lines = [l.strip() for l in above_text.splitlines() if l.strip()]
                 if lines:
-                    table_title = lines[-1]
+                    cand = TableCleaner.normalize_merged_words(lines[-1])
+                    if (
+                        len(cand) >= 5
+                        and not re.match(r"^\d+$", cand)
+                        and not TableCleaner.is_watermark_noise(cand)
+                        and not re.match(r"^(tabel|table)\b(?!\s*\d)", cand, re.IGNORECASE)
+                    ):
+                        table_title = cand
+
+        table_title = TableCleaner.normalize_merged_words(table_title)
 
         # Extract unit / satuan e.g. '(Jiwa)', '(Persen)', '(Hektar)'
         unit_match = re.search(r"/\s*([A-Za-z\s%]+)|\(([A-Za-z\s%]+)\)", table_title)
@@ -101,7 +314,7 @@ class BPSTableExtractor:
         if crop_bot_y1 > crop_bot_y0:
             try:
                 below_crop = page.crop((0, crop_bot_y0, page_width, crop_bot_y1))
-                below_text = below_crop.extract_text(layout=False) or ""
+                below_text = self._safe_extract_text(below_crop, layout=False, x_tolerance=2)
             except Exception as e:
                 logger.debug(f"Below table crop skipped: {e}")
 
@@ -109,13 +322,16 @@ class BPSTableExtractor:
         notes = ""
 
         # Check in below_text or full page
-        search_text = below_text or (page.extract_text(layout=False) or "")
+        search_text = below_text or self._safe_extract_text(page, layout=False, x_tolerance=2)
         for line in search_text.splitlines():
             line_str = line.strip()
             if re.search(r"^Sumber\s*[:\.]|^Source\s*[:\.]", line_str, re.IGNORECASE):
                 source = re.sub(r"^Sumber\s*[:\.]\s*|^Source\s*[:\.]\s*", "", line_str, flags=re.IGNORECASE).strip()
             elif re.search(r"^Catatan\s*[:\.]|^Note\s*[:\.]", line_str, re.IGNORECASE):
                 notes = re.sub(r"^Catatan\s*[:\.]\s*|^Note\s*[:\.]\s*", "", line_str, flags=re.IGNORECASE).strip()
+
+        source = TableCleaner.normalize_merged_words(source) or "BPS"
+        notes = TableCleaner.normalize_merged_words(notes)
 
         return {
             "judul_tabel": table_title,
@@ -129,7 +345,7 @@ class BPSTableExtractor:
         Heuristic line-clustering extractor for borderless BPS tables (e.g. Statistik Pendidikan,
         Kecamatan Dalam Angka without vertical grid lines).
         """
-        words = clean_page.extract_words()
+        words = self._safe_extract_words(clean_page, x_tolerance=2, y_tolerance=3)
         if not words:
             return None
 
@@ -257,7 +473,7 @@ class BPSTableExtractor:
                     
                     page = pdf.pages[page_num - 1]
                     clean_page = page.filter(self.is_clean_char)
-                    page_text = clean_page.extract_text(layout=False) or ""
+                    page_text = self._safe_extract_text(clean_page, layout=False, x_tolerance=2)
 
                     # Quick gatekeeper: check if page contains an official BPS table caption
                     has_table_title = bool(re.search(r'\b(Tabel|Table)\s+[\d\.]+', page_text, re.IGNORECASE))
@@ -273,7 +489,8 @@ class BPSTableExtractor:
                             "horizontal_strategy": "lines",
                             "snap_tolerance": 3,
                             "join_tolerance": 3,
-                            "edge_min_length": 10
+                            "edge_min_length": 10,
+                            "text_x_tolerance": 2,
                         }
                     )
 
@@ -282,12 +499,36 @@ class BPSTableExtractor:
                     if found_tables:
                         for t_idx, tbl in enumerate(found_tables):
                             try:
-                                raw_matrix = tbl.extract()
+                                try:
+                                    raw_matrix = tbl.extract(x_tolerance=2)
+                                except TypeError:
+                                    raw_matrix = tbl.extract()
                                 if not raw_matrix or len(raw_matrix) < 3:
                                     continue
 
                                 context = self._extract_table_context(clean_page, tbl.bbox)
-                                cleaned_df = self.cleaner.clean_table_dataframe(raw_matrix)
+                                if not context["judul_tabel"].strip():
+                                    continue
+
+                                cleaned_df = None
+                                if (
+                                    raw_matrix[0]
+                                    and len(raw_matrix[0]) <= 3
+                                    and self._has_merged_numeric_cells(raw_matrix)
+                                ):
+                                    split_matrix = self._split_merged_columns_from_words(clean_page, tbl.bbox)
+                                    if (
+                                        split_matrix
+                                        and len(split_matrix) >= 3
+                                        and split_matrix[0]
+                                        and len(split_matrix[0]) > len(raw_matrix[0])
+                                    ):
+                                        split_df = self.cleaner.clean_table_dataframe(split_matrix)
+                                        if split_df is not None and self.cleaner.is_valid_statistical_table(split_df, context["judul_tabel"]):
+                                            cleaned_df = split_df
+
+                                if cleaned_df is None:
+                                    cleaned_df = self.cleaner.clean_table_dataframe(raw_matrix)
 
                                 if cleaned_df is not None and self.cleaner.is_valid_statistical_table(cleaned_df, context["judul_tabel"]):
                                     table_obj = {
@@ -314,6 +555,8 @@ class BPSTableExtractor:
                     if not page_table_added and has_table_title:
                         try:
                             context = self._extract_table_context(clean_page)
+                            if not context["judul_tabel"].strip():
+                                continue
                             border_res = self._extract_borderless_table(clean_page)
                             if border_res:
                                 raw_mat, h_depth = border_res

@@ -105,7 +105,13 @@ class BPSOCRHandler:
         """
         Parses OCR text boxes on a single page into a structured statistical table.
         """
-        lines = self._group_into_lines(boxes, y_tolerance=14.0)
+        filtered_boxes = [
+            b for b in (boxes or [])
+            if b.get("text", "").strip()
+            and "demakkab.bps.go.id" not in b["text"].lower()
+            and not TableCleaner.is_watermark_noise(b["text"])
+        ]
+        lines = self._group_into_lines(filtered_boxes, y_tolerance=14.0)
         if not lines:
             return None
 
@@ -193,12 +199,15 @@ class BPSOCRHandler:
                     header_lines.append(l)
 
         # Assemble clean table title
-        table_title = " ".join(title_parts).strip()
-        table_title = re.sub(r"\s+", " ", table_title)
+        if not title_parts:
+            return None
+        raw_title = re.sub(r"\s+", " ", " ".join(title_parts)).strip()
+        has_numbered_caption = bool(re.search(r"\b(tabel|table)\s*\d", raw_title, re.IGNORECASE))
         # Remove redundant English labels in title
-        table_title = re.sub(r"(?i)\b(table|continued table)\b", "", table_title).strip()
-        if not table_title:
-            table_title = f"Tabel Halaman {page_num}"
+        table_title = re.sub(r"(?i)\b(table|continued table)\b", "", raw_title).strip()
+        table_title = TableCleaner.normalize_merged_words(table_title)
+        if not table_title or not has_numbered_caption:
+            return None
 
         # Detect unit of measurement
         unit_match = re.search(r"\((persen|%|ribu|ton|hektar|ha|km2|rupiah|jiwa|orang|unit|buah|kg)\)", table_title, re.IGNORECASE)
