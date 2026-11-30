@@ -423,18 +423,212 @@ def verify_publication(doc_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(ex))
 
 
+def strip_rag_narrative_prefix(raw_text: str) -> str:
+    """Strips AI chunk header tags like '[Doc - Daerah | Bab - Subbab (Hal. N)]: ' for human reading."""
+    if not raw_text:
+        return ""
+    cleaned = re.sub(r"^\[[^\]]*\(Hal\.\s*\d+\)\]:\s*", "", raw_text.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _get_allowed_pdf_roots() -> List[Path]:
+    """Returns canonical allowed directories for serving publication PDFs."""
+    return [
+        Path(settings.DATA_DIR).resolve(),
+        Path(settings.PROJECT_ROOT).resolve(),
+    ]
+
+
+def resolve_safe_publication_pdf_path(
+    local_file_path: Optional[str],
+    allowed_roots: Optional[List[Path]] = None,
+) -> Optional[Path]:
+    """
+    Validates that local_file_path points to an existing .pdf inside allowed directories.
+    Protects against path traversal outside the repository/data storage.
+    """
+    if not local_file_path:
+        return None
+    raw_path = Path(str(local_file_path).strip())
+    roots = allowed_roots if allowed_roots is not None else _get_allowed_pdf_roots()
+    candidates = [raw_path] if raw_path.is_absolute() else [Path(settings.PROJECT_ROOT) / raw_path]
+
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except Exception:
+            continue
+        if resolved.suffix.lower() != ".pdf" or not resolved.is_file():
+            continue
+        for root in roots:
+            try:
+                resolved.relative_to(root.resolve())
+                return resolved
+            except ValueError:
+                continue
+    return None
+
+
+@router.get("/publication/{doc_id}/conversion-preview")
+def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
+    """
+    Returns a human-readable conversion preview of a publication:
+    - Clean narrative prose grouped by page & chapter (from vector_chunks tipe_konten='teks_naratif')
+    - Valid statistical tables with Indonesian-formatted preview rows (first 5 rows per table)
+    """
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """
+                SELECT publication_id, title, release_date, category, total_tables_extracted, total_chunks_indexed
+                FROM publications
+                WHERE publication_id = %s
+                """,
+                (doc_id,),
+            )
+            pub_row = cur.fetchone()
+            if not pub_row:
+                raise HTTPException(status_code=404, detail=f"Publikasi '{doc_id}' tidak ditemukan di database.")
+
+            # 1. Fetch narrative prose chunks
+            cur.execute(
+                """
+                SELECT chunk_id, halaman, representasi_teks, metadata
+                FROM vector_chunks
+                WHERE doc_id = %s AND tipe_konten = 'teks_naratif'
+                ORDER BY halaman ASC, chunk_id ASC
+                LIMIT 200
+                """,
+                (doc_id,),
+            )
+            narrative_rows = cur.fetchall()
+            narratives = []
+            for n_row in narrative_rows:
+                meta = n_row[3] if isinstance(n_row[3], dict) else (json.loads(n_row[3]) if n_row[3] else {})
+                teks_bersih = strip_rag_narrative_prefix(n_row[2] or "")
+                if not teks_bersih:
+                    continue
+                narratives.append({
+                    "chunk_id": n_row[0],
+                    "halaman": n_row[1] or 1,
+                    "bab": meta.get("bab") or "Bagian Dokumen",
+                    "sub_bab": meta.get("sub_bab") or "Umum",
+                    "teks_bersih": teks_bersih,
+                })
+
+            # 2. Fetch extracted statistical tables with 5-row human-formatted preview
+            cur.execute(
+                """
+                SELECT table_id, table_title, halaman, tahun, kecamatan,
+                       jsonb_array_length(records) AS row_count, jsonb_array_length(kolom) AS column_count,
+                       satuan, sumber, kolom, records
+                FROM statistical_tables
+                WHERE doc_id = %s
+                ORDER BY halaman ASC, table_id ASC
+                """,
+                (doc_id,),
+            )
+            table_rows = cur.fetchall()
+            tables = []
+            for t_row in table_rows:
+                title = t_row[1] or ""
+                headers_json = t_row[9] if isinstance(t_row[9], list) else (json.loads(t_row[9]) if t_row[9] else [])
+                raw_data_json = t_row[10] if isinstance(t_row[10], list) else (json.loads(t_row[10]) if t_row[10] else [])
+                if not is_valid_statistical_table(title, t_row[5] or 0, t_row[6] or 0, cols=headers_json, records=raw_data_json):
+                    continue
+                if not headers_json and raw_data_json and isinstance(raw_data_json[0], dict):
+                    headers_json = list(raw_data_json[0].keys())
+                clean_headers = clean_column_headers(headers_json)
+                preview_structured = normalize_table_rows(headers_json, raw_data_json[:5])
+                tables.append({
+                    "table_id": t_row[0],
+                    "judul_tabel": title,
+                    "halaman": t_row[2] or 1,
+                    "tahun": t_row[3] or "-",
+                    "daerah": t_row[4] or "Kabupaten Demak",
+                    "row_count": t_row[5] or 0,
+                    "column_count": t_row[6] or len(clean_headers),
+                    "satuan": t_row[7] or "",
+                    "sumber": t_row[8] or "BPS Kabupaten Demak",
+                    "headers": clean_headers,
+                    "preview_rows": preview_structured,
+                })
+
+            return {
+                "success": True,
+                "publication": {
+                    "doc_id": pub_row[0],
+                    "title": pub_row[1],
+                    "release_date": pub_row[2] or "-",
+                    "category": pub_row[3] or "Umum",
+                    "daerah": detect_daerah_from_title(pub_row[1]),
+                    "total_tables": len(tables),
+                    "total_narratives": len(narratives),
+                    "total_chunks": pub_row[5] or 0,
+                },
+                "narratives": narratives,
+                "tables": tables,
+            }
+    except HTTPException:
+        raise
+    except Exception as ex:
+        logger.error(f"[DataViewerRouter] Error generating conversion preview for {doc_id}: {ex}")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+@router.get("/publication/{doc_id}/pdf")
+def view_publication_pdf(doc_id: str) -> FileResponse:
+    """
+    Streams the local official BPS PDF inline for viewing in the Admin PDF Viewer Modal.
+    """
+    try:
+        with get_db_cursor() as cur:
+            cur.execute(
+                """
+                SELECT publication_id, title, local_file_path, pdf_url
+                FROM publications
+                WHERE publication_id = %s
+                """,
+                (doc_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Publikasi '{doc_id}' tidak ditemukan di database.")
+
+            resolved_pdf = resolve_safe_publication_pdf_path(row[2])
+            if not resolved_pdf:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Berkas PDF fisik tidak tersedia di penyimpanan lokal server."
+                )
+
+            safe_slug = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(row[1] or doc_id))[:60].strip("_") or "publikasi_bps"
+            return FileResponse(
+                path=str(resolved_pdf),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename="{safe_slug}.pdf"'}
+            )
+    except HTTPException:
+        raise
+    except Exception as ex:
+        logger.error(f"[DataViewerRouter] Error streaming PDF for {doc_id}: {ex}")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
 @router.get("/tables")
 def get_statistical_tables(
     search: Optional[str] = Query(None, description="Pencarian judul atau topik tabel"),
     kecamatan: Optional[str] = Query(None, description="Filter nama kecamatan"),
     tahun: Optional[str] = Query(None, description="Filter tahun rujukan"),
     kategori: Optional[str] = Query(None, description="Filter kategori data"),
+    doc_id: Optional[str] = Query(None, description="Filter berdasarkan ID publikasi"),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0)
 ) -> Dict[str, Any]:
     """
     Returns granular statistical tables extracted from BPS publications.
-    Supports filtering by kecamatan, year, category, and keyword search.
+    Supports filtering by kecamatan, year, category, publication doc_id, and keyword search.
     """
     try:
         limit_val = getattr(limit, "default", limit) if hasattr(limit, "default") else limit
@@ -448,39 +642,43 @@ def get_statistical_tables(
         clean_kecamatan = _clean_param(kecamatan)
         clean_tahun = _clean_param(tahun)
         clean_kategori = _clean_param(kategori)
+        clean_doc_id = _clean_param(doc_id)
 
         with get_db_cursor() as cur:
             where_clauses = ["1=1"]
             params: List[Any] = []
 
             if clean_search:
-                where_clauses.append("(table_title ILIKE %s OR catatan ILIKE %s)")
-                params.extend([f"%{clean_search}%", f"%{clean_search}%"])
+                where_clauses.append("(st.table_title ILIKE %s OR st.catatan ILIKE %s OR st.doc_title ILIKE %s)")
+                params.extend([f"%{clean_search}%", f"%{clean_search}%", f"%{clean_search}%"])
             if clean_kecamatan:
-                where_clauses.append("kecamatan ILIKE %s")
+                where_clauses.append("st.kecamatan ILIKE %s")
                 params.append(f"%{clean_kecamatan}%")
             if clean_tahun:
-                where_clauses.append("tahun = %s")
+                where_clauses.append("st.tahun = %s")
                 params.append(clean_tahun)
             if clean_kategori:
-                where_clauses.append("doc_title ILIKE %s")
-                params.append(f"%{clean_kategori}%")
+                where_clauses.append("(st.doc_title ILIKE %s OR p.category ILIKE %s)")
+                params.extend([f"%{clean_kategori}%", f"%{clean_kategori}%"])
+            if clean_doc_id:
+                where_clauses.append("st.doc_id = %s")
+                params.append(clean_doc_id)
 
             # Exclude false-positive narrative text paragraphs that were accidentally parsed
             where_clauses.append("""
                 (
-                    table_title !~ '^[a-z]'
-                    AND table_title !~ '[\\-\\,\\/]$'
-                    AND table_title !~ '\\.{3,}'
-                    AND table_title !~* '\\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\\b'
-                    AND table_title !~* '^(assalamu|bupati|halaman|daftar|bab\\s+[ivxlcdm]+|kata\\s+pengantar|puji\\s+syukur|issn|undang-undang|gambar\\s+\\d+|tim\\s+penyusun|berakhlak)'
-                    AND table_title !~* '^\\d+\\.\\d+\\.?\\s*(latar|maksud|tujuan|metodologi|ruang\\s+lingkup|sistematika|kesimpulan|saran)'
-                    AND table_title !~* 'badan pusat statistik'
+                    st.table_title !~ '^[a-z]'
+                    AND st.table_title !~ '[\\-\\,\\/]$'
+                    AND st.table_title !~ '\\.{3,}'
+                    AND st.table_title !~* '\\b(adalah|merupakan|yaitu|diartikan|didefinisikan)\\b'
+                    AND st.table_title !~* '^(assalamu|bupati|halaman|daftar|bab\\s+[ivxlcdm]+|kata\\s+pengantar|puji\\s+syukur|issn|undang-undang|gambar\\s+\\d+|tim\\s+penyusun|berakhlak)'
+                    AND st.table_title !~* '^\\d+\\.\\d+\\.?\\s*(latar|maksud|tujuan|metodologi|ruang\\s+lingkup|sistematika|kesimpulan|saran)'
+                    AND st.table_title !~* 'badan pusat statistik'
                     AND (
-                        table_title ~* '^(tabel|table)\\s+[\\d\\.]*'
+                        st.table_title ~* '^(tabel|table)\\s+[\\d\\.]*'
                         OR (
-                            table_title ~* '^(jumlah|luas|banyaknya|persentase|produksi|populasi|rata-rata|distribusi|indikator|perkembangan|proyeksi)\\s+'
-                            AND table_title !~* '[a-zA-Z]\\.\\s+[a-zA-Z]'
+                            st.table_title ~* '^(jumlah|luas|banyaknya|persentase|produksi|populasi|rata-rata|distribusi|indikator|perkembangan|proyeksi)\\s+'
+                            AND st.table_title !~* '[a-zA-Z]\\.\\s+[a-zA-Z]'
                         )
                     )
                 )
@@ -488,19 +686,29 @@ def get_statistical_tables(
 
             where_sql = " AND ".join(where_clauses)
 
-            cur.execute(f"SELECT COUNT(*) FROM statistical_tables WHERE {where_sql}", tuple(params))
+            cur.execute(
+                f"SELECT COUNT(*) FROM statistical_tables st LEFT JOIN publications p ON st.doc_id = p.publication_id WHERE {where_sql}",
+                tuple(params),
+            )
             total = cur.fetchone()[0]
 
             query = f"""
-                SELECT table_id, doc_id, table_title, halaman, tahun, 'Umum' AS kategori, kecamatan AS daerah,
-                       jsonb_array_length(records) AS row_count, jsonb_array_length(kolom) AS column_count,
-                       satuan, sumber, created_at
-                FROM statistical_tables
+                SELECT st.table_id, st.doc_id,
+                       COALESCE(NULLIF(st.doc_title, ''), p.title, st.doc_id) AS doc_title,
+                       COALESCE(st.table_number, '') AS table_number,
+                       st.table_title, st.halaman, st.tahun,
+                       COALESCE(NULLIF(p.category, ''), 'Umum') AS kategori,
+                       st.kecamatan AS daerah,
+                       jsonb_array_length(st.records) AS row_count,
+                       jsonb_array_length(st.kolom) AS column_count,
+                       st.satuan, st.sumber, st.created_at
+                FROM statistical_tables st
+                LEFT JOIN publications p ON st.doc_id = p.publication_id
                 WHERE {where_sql}
-                ORDER BY tahun DESC, created_at DESC
+                ORDER BY st.tahun DESC, st.created_at DESC
                 LIMIT %s OFFSET %s
             """
-            cur.execute(query, tuple(params + [limit, offset]))
+            cur.execute(query, tuple(params + [limit_val, offset_val]))
             rows = cur.fetchall()
 
             items = []
@@ -508,24 +716,26 @@ def get_statistical_tables(
                 items.append({
                     "table_id": r[0],
                     "doc_id": r[1],
-                    "judul_tabel": r[2],
-                    "halaman": r[3],
-                    "tahun": r[4],
-                    "kategori": r[5],
-                    "daerah": r[6],
-                    "row_count": r[7] or 0,
-                    "column_count": r[8] or 0,
-                    "satuan": r[9] or "",
-                    "sumber": r[10] or "BPS Kabupaten Demak",
-                    "created_at": r[11].isoformat() if r[11] else None
+                    "doc_title": r[2] or r[1],
+                    "table_number": r[3] or "",
+                    "judul_tabel": r[4],
+                    "halaman": r[5],
+                    "tahun": r[6],
+                    "kategori": r[7],
+                    "daerah": r[8],
+                    "row_count": r[9] or 0,
+                    "column_count": r[10] or 0,
+                    "satuan": r[11] or "",
+                    "sumber": r[12] or "BPS Kabupaten Demak",
+                    "created_at": r[13].isoformat() if r[13] else None
                 })
 
             return {
                 "success": True,
                 "total": total,
                 "items": items,
-                "limit": limit,
-                "offset": offset
+                "limit": limit_val,
+                "offset": offset_val
             }
     except Exception as ex:
         logger.error(f"[DataViewerRouter] Error fetching statistical tables: {ex}")
