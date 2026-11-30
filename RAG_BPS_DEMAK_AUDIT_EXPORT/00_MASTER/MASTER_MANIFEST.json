@@ -1,0 +1,89 @@
+{
+  "project_name": "RAG BPS Kabupaten Demak (RAG3321)",
+  "export_timestamp": "2026-11-16T03:23:44Z",
+  "project_root": "RAG",
+  "total_files_scanned": 227805,
+  "total_files_packaged": 412,
+  "total_files_excluded": 551,
+  "total_archives": 8,
+  "max_allowed_archive_size_mb": 450.0,
+  "total_archives_size_mb": 283.76,
+  "archive_inventory": {
+    "01_SOURCE_BACKEND.zip": {
+      "file_count": 13,
+      "size_bytes": 39980,
+      "size_mb": 0.04,
+      "sha256": "8da4f28b6675bc85e950820d9bc2709d1f7c207fee4aebbee30e7190785734fb",
+      "status": "PASS"
+    },
+    "02_SOURCE_FRONTEND.zip": {
+      "file_count": 22,
+      "size_bytes": 102840,
+      "size_mb": 0.1,
+      "sha256": "9ea05f316d55c95c7a0fe777a4a4cbe5129ebc048660c660ab09a9524633c13e",
+      "status": "PASS"
+    },
+    "03_RAG_ENGINE.zip": {
+      "file_count": 33,
+      "size_bytes": 62853,
+      "size_mb": 0.06,
+      "sha256": "1c05b267b1bb26f799a0414762687a5322624105e9f70c8415d2916519dc481d",
+      "status": "PASS"
+    },
+    "04_DATABASE_SCHEMA_AND_EVIDENCE.zip": {
+      "file_count": 13,
+      "size_bytes": 1498747,
+      "size_mb": 1.43,
+      "sha256": "5e3871eaebf31a6bd238afe6bd0bc665d6c659be82bc3c9b1016ef1757a65004",
+      "status": "PASS"
+    },
+    "05_DATASET_AND_DOCUMENTS.zip": {
+      "file_count": 246,
+      "size_bytes": 295170004,
+      "size_mb": 281.5,
+      "sha256": "2ac0ff71196df1350b9acea6b123fcac74f3610289d3af645fbb5b626b2e6225",
+      "status": "PASS"
+    },
+    "06_TESTS_AND_DOCUMENTATION.zip": {
+      "file_count": 56,
+      "size_bytes": 401420,
+      "size_mb": 0.38,
+      "sha256": "53d31a510409852d4faf686d0304eb042d4e70f9c1bad1fafabb3ff5bd91bde4",
+      "status": "PASS"
+    },
+    "07_CONFIG_AND_DEPENDENCIES.zip": {
+      "file_count": 10,
+      "size_bytes": 6951,
+      "size_mb": 0.01,
+      "sha256": "f5d2540aa7dca4a8e94df3b1eeda73f31171a201ac83c0de947ec176f0b14d4c",
+      "status": "PASS"
+    },
+    "08_ADDITIONAL_EVIDENCE.zip": {
+      "file_count": 20,
+      "size_bytes": 265156,
+      "size_mb": 0.25,
+      "sha256": "304b02f95dbed6814d49d4a48da6b0227cc2e1aed9c7bb55eab44ddb7a696406",
+      "status": "PASS"
+    }
+  },
+  "integrity_verification": {
+    "01_SOURCE_BACKEND.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "02_SOURCE_FRONTEND.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "03_RAG_ENGINE.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "04_DATABASE_SCHEMA_AND_EVIDENCE.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "05_DATASET_AND_DOCUMENTS.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "06_TESTS_AND_DOCUMENTATION.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "07_CONFIG_AND_DEPENDENCIES.zip": "PASSED (Integrity OK, 0 corrupt files)",
+    "08_ADDITIONAL_EVIDENCE.zip": "PASSED (Integrity OK, 0 corrupt files)"
+  },
+  "file_inventory_summary": {
+    "01_SOURCE_BACKEND": 13,
+    "02_SOURCE_FRONTEND": 22,
+    "03_RAG_ENGINE": 33,
+    "04_DATABASE_SCHEMA_AND_EVIDENCE": 13,
+    "05_DATASET_AND_DOCUMENTS": 246,
+    "06_TESTS_AND_DOCUMENTATION": 56,
+    "07_CONFIG_AND_DEPENDENCIES": 10,
+    "08_ADDITIONAL_EVIDENCE": 20
+  }
+}

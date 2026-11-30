@@ -124,8 +124,12 @@ class TableCleaner:
         s = str(val).strip()
         s = re.sub(r"\s+", " ", s)
 
-        # 1. Preserve official BPS statistical symbols
-        if s in ("-", "–", "—", "- ", "...", "…", "NA", "N/A", "na", "n/a", "%"):
+        # 1. Preserve official BPS statistical symbols and metric units
+        if s.lower() in (
+            "-", "–", "—", "- ", "...", "…", "na", "n/a", "%",
+            "km2", "km²", "m2", "m²", "cm2", "cm²", "mm2", "mm²", "km3", "m3", "m³", "cm3",
+            "ha", "kg", "ton", "kwintal", "kuintal", "s1", "s2", "s3", "d1", "d2", "d3", "d4", "co2"
+        ):
             return s
 
         # 2. Check pure watermark noise
@@ -138,17 +142,23 @@ class TableCleaner:
         s = re.sub(r"\bd_i__o_g\b", "", s, flags=re.IGNORECASE).strip()
 
         # 4. Strip stray short noise letters prefixing a number: e.g. 'i . 82,3' -> '82,3', '. s p18,0' -> '18,0'
-        #    Preserve standard units and education levels (e.g. 'km2', 'm2', 'S1', 'D3')
-        if s.lower() not in {"km2", "m2", "cm2", "mm2", "km3", "m3", "cm3", "s1", "s2", "s3", "d1", "d2", "d3", "d4", "co2"}:
-            m_pref = re.match(r"^[a-zA-Z\.\s/:]{1,6}\s*(-?\d+[\d\.,]*)$", s)
-            if m_pref:
-                s = m_pref.group(1).strip()
+        m_pref = re.match(r"^[a-zA-Z\.\s/:]{1,6}\s*(-?\d+[\d\.,]*)$", s)
+        if m_pref:
+            prefix = s[:m_pref.start(1)].strip().lower()
+            num_part = m_pref.group(1).strip()
+            # Do NOT strip if prefix is a known unit like km, m, cm before 2 or 3 (e.g. km2, m2, m3)
+            if not (prefix in {"km", "m", "cm", "mm"} and num_part in {"2", "3"}):
+                s = num_part
 
         # 5. Strip stray short noise letters suffixing a number: e.g. '82,3 o g .' -> '82,3'
-        m_suff = re.match(r"^(-?\d+[\d\.,]*)\s*[a-zA-Z\.\s/:]{1,6}$", s)
+        m_suff = re.match(r"^(-?\d+[\d\.,]*)\s*([a-zA-Z\.\s/:]{1,6})$", s)
         if m_suff:
-            last_tok = s.split()[-1] if " " in s else ""
-            if last_tok.lower() not in {"kg", "ton", "ha", "km", "m", "th", "r"}:
+            last_tok = s.split()[-1] if " " in s else m_suff.group(2).strip()
+            whitelisted_suffixes = {
+                "kg", "ton", "ha", "km", "km2", "km²", "m", "m2", "m²", "m3", "m³",
+                "th", "r", "r.", "persen", "%", "jiwa", "orang", "unit", "buah"
+            }
+            if last_tok.lower() not in whitelisted_suffixes:
                 s = m_suff.group(1).strip()
 
         s = re.sub(r"\s+", " ", s).strip()
@@ -524,10 +534,25 @@ class TableCleaner:
             return False
         if (watermark_cells / total_cells) >= 0.5:
             return False
+
+        # Check if table has an official numbered BPS table title (e.g. 'Tabel 1.1.3 ...')
+        has_official_table_num = bool(re.search(r"\b(Tabel|Table)\s+[\d\.]+", t, re.IGNORECASE))
+        
+        # Categorical reference tables (e.g. Batas Wilayah, Letak Geografis, Nama Lembaga)
+        is_categorical_ref = bool(re.search(r"\b(batas|letak|wilayah|koordinat|nama|pejabat|lembaga|organisasi)\b", t, re.IGNORECASE))
+        
+        if has_official_table_num and is_categorical_ref:
+            # Requires clean structured matrix: short cell values (not paragraphs)
+            avg_cell_len = sum(len(str(val)) for col in df.columns for val in df[col] if val) / max(1, total_cells)
+            if avg_cell_len < 60:
+                return True
+
         if stat_rows < 2:
             return False
+
         ratio = valid_stat_cells / total_cells
-        return ratio >= 0.35
+        min_ratio = 0.25 if has_official_table_num else 0.35
+        return ratio >= min_ratio
 
     @classmethod
     def clean_table_dataframe(
