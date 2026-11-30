@@ -1,6 +1,7 @@
 ## 🌐 Dual-Portal Architecture (Vue 3 + Tailwind Light Mode + FastAPI)
 
-Sistem RAG3321 hadir dengan arsitektur terpisah (*Dual-Portal*) yang memenuhi kebutuhan publik umum dan manajemen internal BPS:
+Sistem RAG3321 hadir dengan arsitektur terpisah (*Dual-Portal*) yang memenuhi kebutuhan publik umum dan manajemen internal BPS.
+Lihat dokumen arsitektur dan alur sistem lengkap di [`docs/ARCHITECTURE_AND_SYSTEM_FLOW.md`](docs/ARCHITECTURE_AND_SYSTEM_FLOW.md).
 
 ### 1. Peluncur Satu Pintu (1-Click Launcher):
 Cukup jalankan file batch di terminal Windows:
@@ -56,6 +57,14 @@ docker compose up -d --build
 ---
 
 ## Changelog
+
+### 2026-11-30
+- **Dokumentasi Arsitektur & Alur Sistem**:
+  - Menambahkan [`docs/ARCHITECTURE_AND_SYSTEM_FLOW.md`](docs/ARCHITECTURE_AND_SYSTEM_FLOW.md) yang merinci alur end-to-end (Web API BPS -> PDF & ekstraksi -> jalur AI-Ready PostgreSQL JSONB + `pgvector` tanpa Parquet vs jalur Admin Human-Readable -> Chatbot Publik) serta catatan roadmap penarikan langsung API Tabel Statis & Dinamis BPS (`model/statictable` / `model/data`).
+- **Admin Data & Table Explorer — Pemisahan Tab & Tampilan Ramah Manusia (`/admin/data`)**:
+  - Memisahkan Data Explorer (`frontend/src/views/admin/DataExplorerView.vue`) menjadi dua tab independen: **Katalog Publikasi (PDF & Hasil Konversi)** (`PublicationsTab.vue`) dan **Tabel Statistik Terindeks** (`IndexedTablesTab.vue`).
+  - Menambahkan endpoint backend `GET /api/data/publication/{doc_id}/conversion-preview`, `GET /api/data/publication/{doc_id}/pdf` (inline PDF streaming dengan validasi path aman), `GET /api/data/table/{table_id}/export` (CSV UTF-8 BOM untuk Excel), serta penyelarasan kolom-baris & format angka Indonesia (`1.234,56`, menjaga status `0` vs `NIL` `-`) pada `api/routers/data_viewer.py`.
+  - Membangun modal **PDF Viewer Publikasi Asli** (`PublicationPdfModal.vue`), modal **Hasil Konversi Publikasi** untuk membaca tabel & teks narasi bersih (`PublicationConversionModal.vue`), serta memperbarui **Proof of Data Drawer** (`ProofOfDataDrawer.vue`) dengan **Mode Baca Manusia** sebagai default dan **Mode Audit AI**.
 
 ### 2026-11-09
 - **SIPETRA SSO OAuth2 Callback & Handshake Fix**:
