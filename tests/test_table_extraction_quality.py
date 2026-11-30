@@ -230,6 +230,41 @@ class TestTableExtractionQuality(unittest.TestCase):
             )
         )
 
+    def test_merge_line_words_keeps_statistical_nil_symbols_separate(self):
+        # Label + '-' and '-' + '-' separated by 8.0 pts must NOT merge into 'Label -' or '- -'
+        line_words = [
+            {"text": "Bonang", "x0": 60.0, "x1": 100.0, "top": 120.0, "has_x1": True},
+            {"text": "-", "x0": 108.0, "x1": 112.0, "top": 120.0, "has_x1": True},
+            {"text": "-", "x0": 120.0, "x1": 124.0, "top": 120.0, "has_x1": True},
+            {"text": "...", "x0": 132.0, "x1": 140.0, "top": 120.0, "has_x1": True},
+        ]
+        segs = BPSTableExtractor._merge_line_words_into_segments(line_words)
+        self.assertEqual([s["text"] for s in segs], ["Bonang", "-", "-", "..."])
+
+        # Verify through _split_merged_columns_from_words so NIL columns stay distinct
+        extractor = BPSTableExtractor()
+        words = [
+            {"text": "Kecamatan", "x0": 60.0, "x1": 105.0, "top": 100.0},
+            {"text": "A", "x0": 108.0, "x1": 114.0, "top": 100.0},
+            {"text": "B", "x0": 120.0, "x1": 126.0, "top": 100.0},
+            {"text": "Bonang", "x0": 60.0, "x1": 100.0, "top": 120.0},
+            {"text": "-", "x0": 108.0, "x1": 112.0, "top": 120.0},
+            {"text": "-", "x0": 120.0, "x1": 124.0, "top": 120.0},
+            {"text": "Sayung", "x0": 60.0, "x1": 98.0, "top": 140.0},
+            {"text": "12", "x0": 106.0, "x1": 116.0, "top": 140.0},
+            {"text": "0", "x0": 120.0, "x1": 126.0, "top": 140.0},
+        ]
+        mock_crop = MagicMock()
+        mock_crop.extract_words.return_value = words
+        mock_page = MagicMock()
+        mock_page.crop.return_value = mock_crop
+
+        split_matrix = extractor._split_merged_columns_from_words(mock_page, (50.0, 90.0, 200.0, 160.0))
+        self.assertIsNotNone(split_matrix)
+        self.assertEqual(len(split_matrix[0]), 3)
+        self.assertEqual(split_matrix[1], ["Bonang", "-", "-"])
+        self.assertEqual(split_matrix[2], ["Sayung", "12", "0"])
+
     def test_ocr_filters_watermark_boxes_before_line_grouping(self):
         handler = BPSOCRHandler(dpi=150)
         watermark_boxes = [

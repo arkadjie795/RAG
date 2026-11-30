@@ -82,9 +82,17 @@ class BPSTableExtractor:
                     return True
         return False
 
-    @staticmethod
-    def _merge_line_words_into_segments(line_words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Merges contiguous non-numeric words within the same cell while preserving separate numeric columns."""
+    _STAT_SYMBOL_TOKENS = {"-", "–", "—", "...", "…", "NA", "N/A", "na", "n/a"}
+
+    @classmethod
+    def _is_stat_value_token(cls, token: str) -> bool:
+        """Returns True if token is a numeric value or official BPS statistical symbol."""
+        t = token.strip()
+        return bool(TableCleaner._NUMERIC_TOKEN_RE.match(t)) or t in cls._STAT_SYMBOL_TOKENS
+
+    @classmethod
+    def _merge_line_words_into_segments(cls, line_words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Merges contiguous text words within the same cell while preserving separate numeric/symbol columns."""
         segments: List[Dict[str, Any]] = []
         for w in sorted(line_words, key=lambda item: item["x0"]):
             if not segments:
@@ -93,13 +101,13 @@ class BPSTableExtractor:
             prev = segments[-1]
             gap = w["x0"] - prev["x1"]
             prev_last_tok = prev["text"].split()[-1]
-            prev_is_num = bool(TableCleaner._NUMERIC_TOKEN_RE.match(prev_last_tok))
-            curr_is_num = bool(TableCleaner._NUMERIC_TOKEN_RE.match(w["text"]))
+            prev_is_val = cls._is_stat_value_token(prev_last_tok)
+            curr_is_val = cls._is_stat_value_token(w["text"])
 
             should_merge = False
-            if prev_is_num and curr_is_num:
+            if prev_is_val and curr_is_val:
                 should_merge = prev.get("has_x1", True) and w.get("has_x1", True) and gap <= 2.0
-            elif curr_is_num or prev_is_num:
+            elif curr_is_val or prev_is_val:
                 should_merge = prev.get("has_x1", True) and w.get("has_x1", True) and gap <= 5.0
             else:
                 should_merge = gap <= 10.0
@@ -158,11 +166,11 @@ class BPSTableExtractor:
             if len(raw_lines) >= 2:
                 line_segments = [self._merge_line_words_into_segments(ln["words"]) for ln in raw_lines]
 
-                # Build column x-intervals from body rows (rows containing numeric tokens)
+                # Build column x-intervals from body rows (rows containing numeric or statistical symbol tokens)
                 body_indices = [
                     idx for idx, segs in enumerate(line_segments)
                     if len(segs) >= 2 and any(
-                        TableCleaner._NUMERIC_TOKEN_RE.match(tok)
+                        self._is_stat_value_token(tok)
                         for seg in segs for tok in seg["text"].split()
                     )
                 ]
