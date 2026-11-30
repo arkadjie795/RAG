@@ -10,7 +10,8 @@ import {
   Eye,
   Info,
   FileText,
-  AlertCircle
+  AlertCircle,
+  AlertTriangle
 } from 'lucide-vue-next'
 import { getTableCsvExportUrl } from '../../../lib/api'
 
@@ -159,159 +160,189 @@ const csvDownloadUrl = computed(() => {
           </div>
         </div>
 
-        <!-- MODE 1: HUMAN-READABLE -->
-        <div v-else-if="tableData && viewMode === 'human'" class="space-y-4">
-          <!-- Ringkasan Awam -->
-          <div class="bg-sky-50/70 border border-sky-200 rounded-xl p-4 flex items-start space-x-3">
-            <Info class="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
-            <div class="text-xs text-sky-950 space-y-1">
-              <p class="font-bold">Ringkasan Data Tabel</p>
-              <p class="text-sky-800 leading-relaxed">
-                {{ tableData.summary_text_human || `Tabel memuat ${normalizedRows.length} baris dan ${(tableData.headers || []).length} kolom.` }}
-              </p>
-              <p class="text-[11px] text-sky-700">
-                Catatan simbol BPS: angka <strong>0</strong> berarti nilai nol murni, sedangkan tanda <strong>-</strong> berarti data tidak tersedia / nihil (bukan nol).
-              </p>
+        <!-- DATA LOADED -->
+        <template v-else-if="tableData">
+          <!-- Extraction Quality Warning Banner -->
+          <div
+            v-if="tableData.quality_warning"
+            role="alert"
+            class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex flex-wrap items-start justify-between gap-3"
+          >
+            <div class="flex items-start space-x-3 flex-1 min-w-[240px]">
+              <AlertTriangle class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div class="text-xs space-y-1">
+                <p class="font-bold text-amber-900">Peringatan Kualitas Kolom Tabel</p>
+                <p class="text-amber-800 leading-relaxed">{{ tableData.quality_warning }}</p>
+                <p class="text-[11px] text-amber-700">
+                  Disarankan membandingkan data melalui tombol <strong>Bandingkan PDF Asli</strong> atau melakukan ekstraksi ulang publikasi ini.
+                </p>
+              </div>
             </div>
+            <button
+              v-if="tableData.doc_id"
+              type="button"
+              @click="emit('view-pdf', { doc_id: tableData.doc_id, judul: tableData.judul_tabel, pdf_url: tableData.pdf_url })"
+              class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition cursor-pointer inline-flex items-center space-x-1.5 shrink-0"
+            >
+              <FileText class="w-3.5 h-3.5" />
+              <span>Bandingkan PDF Asli</span>
+            </button>
           </div>
 
-          <!-- Search Inside Table -->
-          <div class="flex items-center justify-between gap-3">
-            <div class="relative flex-1 max-w-sm">
-              <input
-                v-model="rowSearch"
-                type="text"
-                placeholder="Cari baris / kecamatan / indikator di tabel ini..."
-                class="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl pl-8 pr-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
-              />
-              <Search class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <!-- MODE 1: HUMAN-READABLE -->
+          <div v-if="viewMode === 'human'" class="space-y-4">
+            <!-- Ringkasan Awam -->
+            <div class="bg-sky-50/70 border border-sky-200 rounded-xl p-4 flex items-start space-x-3">
+              <Info class="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+              <div class="text-xs text-sky-950 space-y-1">
+                <p class="font-bold">Ringkasan Data Tabel</p>
+                <p class="text-sky-800 leading-relaxed">
+                  {{ tableData.summary_text_human || `Tabel memuat ${normalizedRows.length} baris dan ${(tableData.headers || []).length} kolom.` }}
+                </p>
+                <p class="text-[11px] text-sky-700">
+                  Catatan simbol BPS: angka <strong>0</strong> berarti nilai nol murni, sedangkan tanda <strong>-</strong> berarti data tidak tersedia / nihil (bukan nol).
+                </p>
+              </div>
             </div>
-            <span class="text-[11px] text-slate-500 font-medium">
-              Menampilkan <strong>{{ filteredRows.length }}</strong> dari {{ normalizedRows.length }} baris
-            </span>
-          </div>
 
-          <!-- Clean Human-Readable Table -->
-          <div class="border border-slate-200 rounded-xl overflow-auto max-h-[52vh] shadow-2xs">
-            <table class="w-full text-xs text-left border-collapse">
-              <thead class="bg-slate-100 border-b border-slate-200 font-bold text-slate-800 sticky top-0 z-10">
-                <tr>
-                  <th class="px-3 py-2.5 border-r border-slate-200 text-center w-10 text-slate-500">#</th>
-                  <th
-                    v-for="(h, hIdx) in tableData.headers"
-                    :key="hIdx"
-                    class="px-3 py-2.5 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
-                  >
-                    {{ h }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-slate-100 text-xs">
-                <tr v-if="filteredRows.length === 0">
-                  <td :colspan="(tableData.headers?.length || 1) + 1" class="py-8 text-center text-slate-400">
-                    Tidak ada baris yang cocok dengan pencarian "{{ rowSearch }}".
-                  </td>
-                </tr>
-                <tr
-                  v-else
-                  v-for="(row, rIdx) in filteredRows"
-                  :key="rIdx"
-                  class="hover:bg-sky-50/40 odd:bg-white even:bg-slate-50/40"
-                >
-                  <td class="px-3 py-2 border-r border-slate-200 text-center text-[11px] text-slate-400 font-mono">
-                    {{ rIdx + 1 }}
-                  </td>
-                  <td
-                    v-for="(cell, cIdx) in row.cells"
-                    :key="cIdx"
-                    class="px-3 py-2 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
-                    :class="{
-                      'text-right font-mono font-semibold text-slate-900 tabular-nums': cell.status === 'NORMAL' || cell.status === 'ZERO',
-                      'text-center text-amber-700 font-semibold': cell.status === 'NIL',
-                      'text-left text-slate-800 font-medium': cell.status === 'TEXT'
-                    }"
-                  >
-                    <span
-                      v-if="cell.status === 'NIL'"
-                      class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px]"
-                      title="Data tidak ada / nihil (bukan nol)"
-                    >
-                      {{ cell.display }}
-                    </span>
-                    <span v-else>{{ cell.display }}</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <!-- Footnote & Satuan -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-            <div>
-              <p class="text-slate-400 text-[11px]">Satuan Pengukuran:</p>
-              <p class="font-bold text-slate-800">{{ tableData.satuan && tableData.satuan !== 'N/A' ? tableData.satuan : 'Tidak dicantumkan' }}</p>
-            </div>
-            <div>
-              <p class="text-slate-400 text-[11px]">Catatan / Footnote:</p>
-              <p class="font-bold text-slate-800">{{ tableData.catatan || '-' }}</p>
-            </div>
-          </div>
-        </div>
-
-        <!-- MODE 2: AUDIT / LLM CONTEXT -->
-        <div v-else-if="tableData && viewMode === 'audit'" class="space-y-5">
-          <div class="space-y-2">
-            <div class="flex items-center justify-between">
-              <h4 class="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
-                <Grid class="w-4 h-4 text-sky-600" />
-                <span>Matriks Sel Mentah JSONB (PostgreSQL `statistical_tables`):</span>
-              </h4>
-              <span class="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded font-bold">
-                ✓ Simbol '-' dipertahankan (Status NIL)
+            <!-- Search Inside Table -->
+            <div class="flex items-center justify-between gap-3">
+              <div class="relative flex-1 max-w-sm">
+                <input
+                  v-model="rowSearch"
+                  type="text"
+                  placeholder="Cari baris / kecamatan / indikator di tabel ini..."
+                  class="w-full text-xs bg-slate-50 border border-slate-300 rounded-xl pl-8 pr-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+                <Search class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+              </div>
+              <span class="text-[11px] text-slate-500 font-medium">
+                Menampilkan <strong>{{ filteredRows.length }}</strong> dari {{ normalizedRows.length }} baris
               </span>
             </div>
 
-            <div class="border border-slate-200 rounded-xl overflow-auto max-h-72">
-              <table class="w-full text-xs text-left">
-                <thead class="bg-slate-100/80 border-b border-slate-200 font-bold text-slate-700">
+            <!-- Clean Human-Readable Table -->
+            <div class="border border-slate-200 rounded-xl overflow-auto max-h-[52vh] shadow-2xs">
+              <table class="w-full text-xs text-left border-collapse">
+                <thead class="bg-slate-100 border-b border-slate-200 font-bold text-slate-800 sticky top-0 z-10">
                   <tr>
+                    <th class="px-3 py-2.5 border-r border-slate-200 text-center w-10 text-slate-500">#</th>
                     <th
                       v-for="(h, hIdx) in tableData.headers"
                       :key="hIdx"
-                      class="px-3 py-2 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
+                      class="px-3 py-2.5 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
                     >
                       {{ h }}
                     </th>
                   </tr>
                 </thead>
-                <tbody class="divide-y divide-slate-100 font-mono text-[11px]">
-                  <tr v-for="(row, rIdx) in normalizedRows" :key="rIdx" class="hover:bg-slate-50">
+                <tbody class="divide-y divide-slate-100 text-xs">
+                  <tr v-if="filteredRows.length === 0">
+                    <td :colspan="(tableData.headers?.length || 1) + 1" class="py-8 text-center text-slate-400">
+                      Tidak ada baris yang cocok dengan pencarian "{{ rowSearch }}".
+                    </td>
+                  </tr>
+                  <tr
+                    v-else
+                    v-for="(row, rIdx) in filteredRows"
+                    :key="rIdx"
+                    class="hover:bg-sky-50/40 odd:bg-white even:bg-slate-50/40"
+                  >
+                    <td class="px-3 py-2 border-r border-slate-200 text-center text-[11px] text-slate-400 font-mono">
+                      {{ rIdx + 1 }}
+                    </td>
                     <td
                       v-for="(cell, cIdx) in row.cells"
                       :key="cIdx"
-                      class="px-3 py-1.5 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
+                      class="px-3 py-2 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
+                      :class="{
+                        'text-right font-mono font-semibold text-slate-900 tabular-nums': cell.status === 'NORMAL' || cell.status === 'ZERO',
+                        'text-center text-amber-700 font-semibold': cell.status === 'NIL',
+                        'text-left text-slate-800 font-medium': cell.status === 'TEXT'
+                      }"
                     >
-                      <span v-if="cell.status === 'NIL'" class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-bold text-[10px]">
-                        NIL ({{ cell.raw === null ? 'null' : cell.raw }})
+                      <span
+                        v-if="cell.status === 'NIL'"
+                        class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px]"
+                        title="Data tidak ada / nihil (bukan nol)"
+                      >
+                        {{ cell.display }}
                       </span>
-                      <span v-else>{{ cell.raw }}</span>
+                      <span v-else>{{ cell.display }}</span>
                     </td>
                   </tr>
                 </tbody>
               </table>
             </div>
-          </div>
 
-          <div class="space-y-2">
-            <h4 class="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
-              <FileCode class="w-4 h-4 text-indigo-600" />
-              <span>Representasi Teks Alami (Konteks RAG di `vector_chunks` untuk AI):</span>
-            </h4>
-            <div class="bg-slate-900 text-slate-200 p-3.5 rounded-xl text-xs font-mono whitespace-pre-wrap leading-relaxed max-h-52 overflow-y-auto">
-              {{ tableData.representasi_teks }}
+            <!-- Footnote & Satuan -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+              <div>
+                <p class="text-slate-400 text-[11px]">Satuan Pengukuran:</p>
+                <p class="font-bold text-slate-800">{{ tableData.satuan && tableData.satuan !== 'N/A' ? tableData.satuan : 'Tidak dicantumkan' }}</p>
+              </div>
+              <div>
+                <p class="text-slate-400 text-[11px]">Catatan / Footnote:</p>
+                <p class="font-bold text-slate-800">{{ tableData.catatan || '-' }}</p>
+              </div>
             </div>
           </div>
-        </div>
+
+          <!-- MODE 2: AUDIT / LLM CONTEXT -->
+          <div v-else-if="viewMode === 'audit'" class="space-y-5">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <h4 class="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
+                  <Grid class="w-4 h-4 text-sky-600" />
+                  <span>Matriks Sel Mentah JSONB (PostgreSQL `statistical_tables`):</span>
+                </h4>
+                <span class="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded font-bold">
+                  ✓ Simbol '-' dipertahankan (Status NIL)
+                </span>
+              </div>
+
+              <div class="border border-slate-200 rounded-xl overflow-auto max-h-72">
+                <table class="w-full text-xs text-left">
+                  <thead class="bg-slate-100/80 border-b border-slate-200 font-bold text-slate-700">
+                    <tr>
+                      <th
+                        v-for="(h, hIdx) in tableData.headers"
+                        :key="hIdx"
+                        class="px-3 py-2 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
+                      >
+                        {{ h }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 font-mono text-[11px]">
+                    <tr v-for="(row, rIdx) in normalizedRows" :key="rIdx" class="hover:bg-slate-50">
+                      <td
+                        v-for="(cell, cIdx) in row.cells"
+                        :key="cIdx"
+                        class="px-3 py-1.5 border-r border-slate-200 last:border-r-0 whitespace-nowrap"
+                      >
+                        <span v-if="cell.status === 'NIL'" class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-bold text-[10px]">
+                          NIL ({{ cell.raw === null ? 'null' : cell.raw }})
+                        </span>
+                        <span v-else>{{ cell.raw }}</span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <h4 class="text-xs font-bold text-slate-700 flex items-center space-x-1.5">
+                <FileCode class="w-4 h-4 text-indigo-600" />
+                <span>Representasi Teks Alami (Konteks RAG di `vector_chunks` untuk AI):</span>
+              </h4>
+              <div class="bg-slate-900 text-slate-200 p-3.5 rounded-xl text-xs font-mono whitespace-pre-wrap leading-relaxed max-h-52 overflow-y-auto">
+                {{ tableData.representasi_teks }}
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
 
       <!-- Drawer Footer -->

@@ -9,7 +9,8 @@ import {
   Search,
   Eye,
   Download,
-  AlertCircle
+  AlertCircle,
+  AlertTriangle
 } from 'lucide-vue-next'
 import { getTableCsvExportUrl } from '../../../lib/api'
 
@@ -172,8 +173,15 @@ const filteredNarratives = computed(() => {
           >
             <div class="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <div class="flex items-center space-x-2 text-[11px] text-slate-500">
+                <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
                   <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-800 font-bold border border-sky-200">Hal. {{ tbl.halaman }}</span>
+                  <span
+                    v-if="tbl.quality_warning"
+                    class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-bold border border-amber-200 inline-flex items-center space-x-1"
+                  >
+                    <AlertTriangle class="w-3 h-3 text-amber-600 shrink-0" />
+                    <span>Perlu Cek Kolom</span>
+                  </span>
                   <span class="font-mono">{{ tbl.row_count }} baris × {{ tbl.column_count }} kolom</span>
                   <span v-if="tbl.satuan && tbl.satuan !== 'N/A'">• Satuan: <strong>{{ tbl.satuan }}</strong></span>
                 </div>
@@ -197,6 +205,16 @@ const filteredNarratives = computed(() => {
                   <span>CSV</span>
                 </a>
               </div>
+            </div>
+
+            <!-- Extraction Quality Warning Notice -->
+            <div
+              v-if="tbl.quality_warning"
+              role="alert"
+              class="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 flex items-start space-x-2"
+            >
+              <AlertTriangle class="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+              <p class="leading-relaxed">{{ tbl.quality_warning }}</p>
             </div>
 
             <!-- Preview first 5 rows -->
