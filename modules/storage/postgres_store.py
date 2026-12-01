@@ -154,6 +154,17 @@ class PostgresVectorStore:
                 conn.commit()
         return saved
 
+    def get_existing_api_table_ids(self, source_type: str) -> set:
+        """Returns existing table_ids in PostgreSQL for resumable incremental API ingestion."""
+        self.ensure_taxonomy_schema()
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT table_id FROM statistical_tables WHERE source_type = %s;",
+                    (source_type,),
+                )
+                return {str(r[0]) for r in cur.fetchall() if r and r[0]}
+
     def upsert_chunks(self, chunks: List[Dict[str, Any]], batch_size: int = 100) -> int:
         """
         Upserts structured RAG chunks with 384-d pgvector embeddings and FTS tsvectors.

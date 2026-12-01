@@ -739,17 +739,23 @@ class BPSPipelineOrchestrator:
         self,
         max_pages: Optional[int] = None,
         progress_callback: Optional[Any] = None,
+        skip_existing: bool = True,
     ) -> Dict[str, int]:
-        """Ingests BPS Web API Static Tables with full Menu -> Submenu -> Subsubmenu taxonomy."""
+        """Ingests BPS Web API Static Tables incrementally per page with Menu -> Submenu -> Subsubmenu taxonomy."""
         subcats = self.api_client.fetch_subcategories()
         subjects = self.api_client.fetch_all_subjects()
         taxonomy = self.api_table_parser.build_taxonomy_lookup(subcats, subjects)
 
+        existing_ids = self.pg_store.get_existing_api_table_ids("bps_api_statictable") if skip_existing else set()
         first_page = self.api_client.fetch_statictable_list(page=1)
         total_pages = int(first_page.get("pages") or 1)
         limit_pages = min(total_pages, max_pages) if max_pages else total_pages
 
-        parsed_tables: List[Dict[str, Any]] = []
+        parent_pub_id = f"bps_api_statictable_{self.api_client.domain_id}"
+        parent_title = f"Katalog Tabel Statis Web API BPS Kabupaten Demak ({self.api_client.domain_id})"
+        total_saved = 0
+        total_chunks = 0
+
         for p in range(1, limit_pages + 1):
             page_res = first_page if p == 1 else self.api_client.fetch_statictable_list(page=p)
             items = page_res.get("items") or []
@@ -765,40 +771,52 @@ class BPSPipelineOrchestrator:
                     )
                 except Exception:
                     pass
+            page_tables: List[Dict[str, Any]] = []
             for meta in items:
                 tid = meta.get("table_id")
-                if tid is None:
+                if tid is None or f"bps_static_{tid}" in existing_ids:
                     continue
                 detail = self.api_client.fetch_statictable_detail(tid)
                 if not detail:
                     continue
                 parsed = self.api_table_parser.parse_statictable_payload(meta, detail, taxonomy)
                 if parsed:
-                    parsed_tables.append(parsed)
+                    page_tables.append(parsed)
+                    existing_ids.add(parsed["table_id"])
+            if page_tables:
+                res = self._persist_and_index_api_tables(
+                    parent_pub_id=parent_pub_id,
+                    parent_title=parent_title,
+                    parent_category="Web API BPS - Tabel Statis",
+                    tables=page_tables,
+                    progress_callback=progress_callback,
+                )
+                total_saved += res["tables_saved"]
+                total_chunks += res["chunks_indexed"]
 
-        return self._persist_and_index_api_tables(
-            parent_pub_id=f"bps_api_statictable_{self.api_client.domain_id}",
-            parent_title=f"Katalog Tabel Statis Web API BPS Kabupaten Demak ({self.api_client.domain_id})",
-            parent_category="Web API BPS - Tabel Statis",
-            tables=parsed_tables,
-            progress_callback=progress_callback,
-        )
+        return {"tables_saved": total_saved, "chunks_indexed": total_chunks}
 
     def run_mode_api_dynamic_tables(
         self,
         max_pages: Optional[int] = None,
         progress_callback: Optional[Any] = None,
+        skip_existing: bool = True,
     ) -> Dict[str, int]:
-        """Ingests BPS Web API Dynamic Tables (batching th max 3/request) with Menu taxonomy."""
+        """Ingests BPS Web API Dynamic Tables incrementally per page (3-year th batches) with Menu taxonomy."""
         subcats = self.api_client.fetch_subcategories()
         subjects = self.api_client.fetch_all_subjects()
         taxonomy = self.api_table_parser.build_taxonomy_lookup(subcats, subjects)
 
+        existing_ids = self.pg_store.get_existing_api_table_ids("bps_api_dynamic") if skip_existing else set()
         first_page = self.api_client.fetch_dynamic_variables(page=1)
         total_pages = int(first_page.get("pages") or 1)
         limit_pages = min(total_pages, max_pages) if max_pages else total_pages
 
-        parsed_tables: List[Dict[str, Any]] = []
+        parent_pub_id = f"bps_api_dynamic_{self.api_client.domain_id}"
+        parent_title = f"Katalog Tabel Dinamis Web API BPS Kabupaten Demak ({self.api_client.domain_id})"
+        total_saved = 0
+        total_chunks = 0
+
         for p in range(1, limit_pages + 1):
             page_res = first_page if p == 1 else self.api_client.fetch_dynamic_variables(page=p)
             items = page_res.get("items") or []
@@ -814,24 +832,30 @@ class BPSPipelineOrchestrator:
                     )
                 except Exception:
                     pass
+            page_tables: List[Dict[str, Any]] = []
             for var_meta in items:
                 vid = var_meta.get("var_id")
-                if vid is None:
+                if vid is None or f"bps_dyn_{vid}" in existing_ids:
                     continue
                 data_payload = self.api_client.fetch_dynamic_data_all_years(vid, max_years_per_request=3)
                 if not data_payload:
                     continue
                 parsed = self.api_table_parser.parse_dynamic_data_payload(var_meta, data_payload, taxonomy)
                 if parsed:
-                    parsed_tables.append(parsed)
+                    page_tables.append(parsed)
+                    existing_ids.add(parsed["table_id"])
+            if page_tables:
+                res = self._persist_and_index_api_tables(
+                    parent_pub_id=parent_pub_id,
+                    parent_title=parent_title,
+                    parent_category="Web API BPS - Tabel Dinamis",
+                    tables=page_tables,
+                    progress_callback=progress_callback,
+                )
+                total_saved += res["tables_saved"]
+                total_chunks += res["chunks_indexed"]
 
-        return self._persist_and_index_api_tables(
-            parent_pub_id=f"bps_api_dynamic_{self.api_client.domain_id}",
-            parent_title=f"Katalog Tabel Dinamis Web API BPS Kabupaten Demak ({self.api_client.domain_id})",
-            parent_category="Web API BPS - Tabel Dinamis",
-            tables=parsed_tables,
-            progress_callback=progress_callback,
-        )
+        return {"tables_saved": total_saved, "chunks_indexed": total_chunks}
 
     def test_query(
         self,
