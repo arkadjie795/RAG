@@ -58,6 +58,11 @@ docker compose up -d --build
 
 ## Changelog
 
+### 2026-12-01
+- **Resolusi Path PDF Lintas-Mesin (`data_publikasi/`) pada Data Explorer**:
+  - Memperbarui `resolve_safe_publication_pdf_path` dan endpoint `GET /api/data/publication/{doc_id}/verify` di [`api/routers/data_viewer.py`](api/routers/data_viewer.py) agar memetakan ulang subpath relatif `data_publikasi/...` dari mesin/container lain ke folder `DATA_DIR` lokal sambil tetap memblokir *path traversal* di luar direktori yang diizinkan.
+  - Menambahkan unit test regresi pada [`tests/test_data_viewer_human_readable.py`](tests/test_data_viewer_human_readable.py) (`17/17` test lulus).
+
 ### 2026-11-30
 - **Sinkronisasi Arsip PDF Server & Peningkatan Verifikasi Ekstraksi**:
   - Memperbarui [`scripts/verify_sample_extraction.py`](scripts/verify_sample_extraction.py) dengan argumen `--target <doc_id>:<p1,p2>` yang dapat diulang untuk menguji halaman spesifik per publikasi dalam satu eksekusi, serta mode `--reextract-doc <doc_id>` (tetap *dry-run* secara default, dan melakukan *upsert* non-destruktif ke `statistical_tables` hanya ketika `--apply` turut diberikan).

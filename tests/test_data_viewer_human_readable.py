@@ -302,6 +302,32 @@ class TestDataViewerHumanReadable(unittest.TestCase):
                 self.assertIn("inline", resp.headers.get("content-disposition", ""))
                 self.assertTrue(resp.content.startswith(b"%PDF-1.4"))
 
+    def test_publication_pdf_remaps_cross_machine_data_publikasi_path(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "data_publikasi"
+            nested = data_dir / "demak" / "2026" / "09"
+            nested.mkdir(parents=True)
+            pdf_file = nested / "sample_demak.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4\n%cross-machine\n")
+
+            foreign_windows_path = (
+                r"C:\Users\arkadjie\Documents\RAG\data_publikasi\demak\2026\09\sample_demak.pdf"
+            )
+            foreign_linux_path = "/app/data_publikasi/demak/2026/09/sample_demak.pdf"
+            traversal_path = r"C:\Users\arkadjie\data_publikasi\..\..\secret.pdf"
+
+            self.assertEqual(
+                resolve_safe_publication_pdf_path(foreign_windows_path, allowed_roots=[data_dir]),
+                pdf_file.resolve(),
+            )
+            self.assertEqual(
+                resolve_safe_publication_pdf_path(foreign_linux_path, allowed_roots=[data_dir]),
+                pdf_file.resolve(),
+            )
+            self.assertIsNone(
+                resolve_safe_publication_pdf_path(traversal_path, allowed_roots=[data_dir]),
+            )
+
     def test_rejects_generic_tabel_statistik_and_watermark_cells(self):
         self.assertFalse(
             is_valid_statistical_table(

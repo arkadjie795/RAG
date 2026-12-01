@@ -496,19 +496,19 @@ def verify_publication(doc_id: str) -> Dict[str, Any]:
                 raise HTTPException(status_code=404, detail=f"Publikasi '{doc_id}' tidak ditemukan di database.")
 
             file_path = row[4] or ""
-            file_exists = False
+            resolved_pdf = resolve_safe_publication_pdf_path(file_path)
+            file_exists = resolved_pdf is not None
             actual_size = row[5] or 0
             sha256_hash = row[6] or ""
             page_count = None
 
-            if file_path and os.path.exists(file_path):
-                file_exists = True
-                actual_size = os.path.getsize(file_path)
-                
+            if resolved_pdf is not None:
+                actual_size = resolved_pdf.stat().st_size
+
                 # Compute SHA256 if missing
                 if not sha256_hash:
                     h = hashlib.sha256()
-                    with open(file_path, "rb") as f:
+                    with open(resolved_pdf, "rb") as f:
                         for chunk in iter(lambda: f.read(65536), b""):
                             h.update(chunk)
                     sha256_hash = h.hexdigest()
@@ -516,7 +516,7 @@ def verify_publication(doc_id: str) -> Dict[str, Any]:
                 # Get page count using PyMuPDF if possible
                 try:
                     import pymupdf
-                    doc = pymupdf.open(file_path)
+                    doc = pymupdf.open(str(resolved_pdf))
                     page_count = len(doc)
                     doc.close()
                 except Exception:
@@ -576,13 +576,32 @@ def resolve_safe_publication_pdf_path(
 ) -> Optional[Path]:
     """
     Validates that local_file_path points to an existing .pdf inside allowed directories.
-    Protects against path traversal outside the repository/data storage.
+    Also remaps stored cross-machine/container 'data_publikasi/...' paths onto local storage roots
+    while strictly protecting against path traversal outside allowed directories.
     """
     if not local_file_path:
         return None
-    raw_path = Path(str(local_file_path).strip())
+    raw_str = str(local_file_path).strip()
+    raw_path = Path(raw_str)
     roots = allowed_roots if allowed_roots is not None else _get_allowed_pdf_roots()
-    candidates = [raw_path] if raw_path.is_absolute() else [Path(settings.PROJECT_ROOT) / raw_path]
+    candidates: List[Path] = [raw_path] if raw_path.is_absolute() else [Path(settings.PROJECT_ROOT) / raw_path]
+
+    normalized = raw_str.replace("\\", "/")
+    marker = "/data_publikasi/"
+    lower_norm = normalized.lower()
+    if marker in lower_norm:
+        idx = lower_norm.rfind(marker) + len(marker)
+        rel_subpath = normalized[idx:].lstrip("/")
+    elif lower_norm.startswith("data_publikasi/"):
+        rel_subpath = normalized[len("data_publikasi/"):].lstrip("/")
+    else:
+        rel_subpath = ""
+
+    if rel_subpath and ".." not in rel_subpath.split("/"):
+        for root in roots:
+            candidates.append(root / rel_subpath)
+            if root.name.lower() != "data_publikasi":
+                candidates.append(root / "data_publikasi" / rel_subpath)
 
     for cand in candidates:
         try:
