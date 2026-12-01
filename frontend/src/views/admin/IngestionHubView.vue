@@ -251,6 +251,57 @@
       </div>
     </div>
 
+    <!-- BPS WEB API TABLES INGESTION (TERPISAH DARI PDF) -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div class="bg-white border border-indigo-200 rounded-2xl p-5 shadow-xs flex flex-col justify-between space-y-4 hover:border-indigo-400 transition">
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold">
+              <Globe class="w-5 h-5" />
+            </div>
+            <span class="text-[10px] font-black bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full">Menu • Submenu • Subsubmenu</span>
+          </div>
+          <h3 class="text-sm font-black text-slate-900">4. Tarik API Tabel Statis BPS (270 Tabel)</h3>
+          <p class="text-xs text-slate-500 leading-relaxed">
+            Menarik Tabel Statis HTML/Excel resmi Web API BPS (`model/statictable`) beserta hierarki Menu (`subcat`) → Submenu (`subject`) → Subsubmenu (`subcsa`) secara terpisah dari tabel PDF untuk cross-check & Chatbot RAG.
+          </p>
+        </div>
+        <button
+          type="button"
+          @click="startScraper('api_statictable', 27)"
+          :disabled="jobState.status === 'RUNNING'"
+          class="w-full py-2.5 px-4 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2 shadow-xs cursor-pointer disabled:opacity-40"
+        >
+          <Play class="w-3.5 h-3.5" />
+          <span>Tarik Semua Tabel Statis API BPS</span>
+        </button>
+      </div>
+
+      <div class="bg-white border border-teal-200 rounded-2xl p-5 shadow-xs flex flex-col justify-between space-y-4 hover:border-teal-400 transition">
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <div class="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center font-bold">
+              <Database class="w-5 h-5" />
+            </div>
+            <span class="text-[10px] font-black bg-teal-100 text-teal-800 px-2 py-0.5 rounded-full">Multi-Tahun (Batch 3 th)</span>
+          </div>
+          <h3 class="text-sm font-black text-slate-900">5. Tarik API Tabel Dinamis BPS (226 Variabel)</h3>
+          <p class="text-xs text-slate-500 leading-relaxed">
+            Menarik variabel Tabel Dinamis resmi (`model/var` & `model/data` otomatis dipecah batch 3 tahun) lengkap dengan turunan variabel (`turvar`), satuan resmi, dan hierarki Menu → Submenu → Subsubmenu.
+          </p>
+        </div>
+        <button
+          type="button"
+          @click="startScraper('api_dynamic', 23)"
+          :disabled="jobState.status === 'RUNNING'"
+          class="w-full py-2.5 px-4 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition flex items-center justify-center space-x-2 shadow-xs cursor-pointer disabled:opacity-40"
+        >
+          <Play class="w-3.5 h-3.5" />
+          <span>Tarik Semua Tabel Dinamis API BPS</span>
+        </button>
+      </div>
+    </div>
+
     <!-- JOB LOGS CONSOLE -->
     <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
       <div class="flex items-center justify-between">
@@ -288,7 +339,8 @@ import {
   BookOpen,
   ArrowRight,
   CheckCircle2,
-  Info
+  Info,
+  Globe
 } from 'lucide-vue-next'
 import { getIngestionStatus, triggerIngestionRun, stopIngestionRun, getVectorStats } from '../../lib/api'
 

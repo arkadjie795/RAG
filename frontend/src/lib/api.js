@@ -185,6 +185,14 @@ export async function getStatisticalTables(params = {}) {
   return request(`/api/data/tables${buildCleanQuery(params)}`);
 }
 
+export async function getBpsApiTables(params = {}) {
+  return request(`/api/data/bps-tables${buildCleanQuery(params)}`);
+}
+
+export async function crossCheckBpsTable(tableId, params = {}) {
+  return request(`/api/data/bps-tables/${encodeURIComponent(tableId)}/cross-check${buildCleanQuery(params)}`);
+}
+
 export async function getTableDetail(tableId) {
   return request(`/api/data/table/${encodeURIComponent(tableId)}`);
 }

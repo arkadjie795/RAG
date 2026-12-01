@@ -34,9 +34,125 @@ class PostgresVectorStore:
             "satuan": str(chunk.get("satuan", "")),
             "sumber": str(chunk.get("sumber", "")),
             "bab": str(chunk.get("bab", "")),
-            "sub_bab": str(chunk.get("sub_bab", ""))
+            "sub_bab": str(chunk.get("sub_bab", "")),
+            "source_type": str(chunk.get("source_type", "")),
+            "menu_name": str(chunk.get("menu_name", "")),
+            "submenu_name": str(chunk.get("submenu_name", "")),
+            "subsubmenu_name": str(chunk.get("subsubmenu_name", "")),
         }
         return {k: v for k, v in payload.items() if v != ""}
+
+    def ensure_taxonomy_schema(self) -> None:
+        """Non-destructively ensures BPS Web API source_type and Menu/Submenu columns exist."""
+        ddl_statements = [
+            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'pdf_extraction';",
+            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS menu_name TEXT;",
+            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS submenu_name TEXT;",
+            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS subsubmenu_name TEXT;",
+            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS api_hierarchy JSONB DEFAULT '{}'::jsonb;",
+            "CREATE INDEX IF NOT EXISTS idx_st_source_type ON statistical_tables (source_type);",
+            "CREATE INDEX IF NOT EXISTS idx_st_menu_name ON statistical_tables (menu_name);",
+            "CREATE INDEX IF NOT EXISTS idx_st_submenu_name ON statistical_tables (submenu_name);",
+        ]
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                for stmt in ddl_statements:
+                    cur.execute(stmt)
+                conn.commit()
+
+    def upsert_api_statistical_tables(
+        self,
+        parent_pub_id: str,
+        parent_title: str,
+        tables: List[Dict[str, Any]],
+        parent_category: str = "Web API BPS",
+        chunks_count: int = 0,
+    ) -> int:
+        """
+        Non-destructively registers virtual parent publication FK and upserts BPS Web API tables
+        with full Menu -> Submenu -> Subsubmenu taxonomy metadata into PostgreSQL.
+        """
+        if not tables:
+            return 0
+
+        self.ensure_taxonomy_schema()
+        saved = 0
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO publications (
+                        publication_id, title, release_date, category,
+                        download_status, extraction_status,
+                        total_tables_extracted, total_chunks_indexed, updated_at
+                    ) VALUES (%s, %s, CURRENT_DATE::text, %s, 'API_SYNCED', 'PROCESSED', %s, %s, NOW())
+                    ON CONFLICT (publication_id) DO UPDATE SET
+                        title = EXCLUDED.title,
+                        extraction_status = 'PROCESSED',
+                        total_tables_extracted = GREATEST(publications.total_tables_extracted, EXCLUDED.total_tables_extracted),
+                        total_chunks_indexed = GREATEST(publications.total_chunks_indexed, EXCLUDED.total_chunks_indexed),
+                        updated_at = NOW();
+                    """,
+                    (parent_pub_id, parent_title, parent_category, len(tables), chunks_count),
+                )
+
+                for tbl in tables:
+                    table_id = str(tbl.get("table_id") or tbl.get("tabel_id") or "")
+                    if not table_id:
+                        continue
+                    cur.execute(
+                        """
+                        INSERT INTO statistical_tables (
+                            table_id, doc_id, doc_title, table_number, table_title,
+                            halaman, kecamatan, tahun, satuan, sumber, catatan,
+                            kolom, records, source_type, menu_name, submenu_name, subsubmenu_name, api_hierarchy
+                        ) VALUES (
+                            %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s, %s, %s,
+                            %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s::jsonb
+                        )
+                        ON CONFLICT (table_id) DO UPDATE SET
+                            doc_title = EXCLUDED.doc_title,
+                            table_number = EXCLUDED.table_number,
+                            table_title = EXCLUDED.table_title,
+                            halaman = EXCLUDED.halaman,
+                            kecamatan = EXCLUDED.kecamatan,
+                            tahun = EXCLUDED.tahun,
+                            satuan = EXCLUDED.satuan,
+                            sumber = EXCLUDED.sumber,
+                            catatan = EXCLUDED.catatan,
+                            kolom = EXCLUDED.kolom,
+                            records = EXCLUDED.records,
+                            source_type = EXCLUDED.source_type,
+                            menu_name = EXCLUDED.menu_name,
+                            submenu_name = EXCLUDED.submenu_name,
+                            subsubmenu_name = EXCLUDED.subsubmenu_name,
+                            api_hierarchy = EXCLUDED.api_hierarchy;
+                        """,
+                        (
+                            table_id,
+                            parent_pub_id,
+                            parent_title,
+                            str(tbl.get("table_number") or ""),
+                            str(tbl.get("table_title") or tbl.get("judul_tabel") or "Tabel Statistik"),
+                            int(tbl.get("halaman") or 1),
+                            str(tbl.get("kecamatan") or "Kabupaten Demak"),
+                            str(tbl.get("tahun") or ""),
+                            str(tbl.get("satuan") or "N/A"),
+                            str(tbl.get("sumber") or "BPS Kabupaten Demak"),
+                            str(tbl.get("catatan") or ""),
+                            json.dumps(tbl.get("kolom") or [], ensure_ascii=False),
+                            json.dumps(tbl.get("records") or [], ensure_ascii=False),
+                            str(tbl.get("source_type") or "bps_api_statictable"),
+                            tbl.get("menu_name"),
+                            tbl.get("submenu_name"),
+                            tbl.get("subsubmenu_name"),
+                            json.dumps(tbl.get("api_hierarchy") or {}, ensure_ascii=False),
+                        ),
+                    )
+                    saved += 1
+                conn.commit()
+        return saved
 
     def upsert_chunks(self, chunks: List[Dict[str, Any]], batch_size: int = 100) -> int:
         """

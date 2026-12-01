@@ -122,10 +122,16 @@ class JSONStructureBuilder:
         kategori = doc_meta["kategori"]
         tanggal_publikasi = doc_meta["tanggal_publikasi"]
         tahun = doc_meta["tahun"]
+        source_type = table_obj.get("source_type", "")
+        menu_name = table_obj.get("menu_name", "")
+        submenu_name = table_obj.get("submenu_name", "")
+        subsubmenu_name = table_obj.get("subsubmenu_name", "")
+        breadcrumb_parts = [p for p in (menu_name, submenu_name, subsubmenu_name) if p]
+        breadcrumb_prefix = f"[Menu: {' > '.join(breadcrumb_parts)}] " if breadcrumb_parts else ""
 
         for r_idx, row in enumerate(records):
             # Generate semantic natural language representation
-            text_rep = self._build_table_row_text_representation(
+            text_rep = breadcrumb_prefix + self._build_table_row_text_representation(
                 row_dict=row,
                 judul_tabel=judul_tabel,
                 dokumen_sumber=doc_sumber,
@@ -154,6 +160,10 @@ class JSONStructureBuilder:
                 "satuan": satuan,
                 "sumber": sumber,
                 "catatan": catatan,
+                "source_type": source_type,
+                "menu_name": menu_name,
+                "submenu_name": submenu_name,
+                "subsubmenu_name": subsubmenu_name,
                 "data": row,
                 "representasi_teks": text_rep
             }

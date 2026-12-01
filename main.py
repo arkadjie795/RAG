@@ -20,13 +20,18 @@ from loguru import logger
 
 from config.settings import settings
 from modules.ingestion.registry import PublicationRegistry
-from modules.ingestion.bps_scraper import BPSPublicationScraper
+try:
+    from modules.ingestion.bps_scraper import BPSPublicationScraper
+except ImportError:
+    BPSPublicationScraper = None
 from modules.ingestion.bps_api_client import BPSWebApiClient
+from modules.ingestion.bps_table_parser import BPSTableApiParser
 from modules.extraction.pdf_pipeline import PDFExtractionPipeline
 from modules.structuring.json_builder import JSONStructureBuilder
 from modules.vectorization.embedder import VectorEmbedder
 from modules.storage.doc_store import DocumentStore
 from modules.storage.vector_store import BPSVectorStore
+from modules.storage.postgres_store import PostgresVectorStore
 
 
 # Configure Loguru logger
@@ -47,12 +52,34 @@ class BPSPipelineOrchestrator:
         logger.info("Initializing BPS RAG Pipeline Orchestrator...")
         self.registry = PublicationRegistry()
         self.api_client = BPSWebApiClient(registry=self.registry)
-        self.scraper = BPSPublicationScraper(registry=self.registry)
+        self.api_table_parser = BPSTableApiParser()
+        self.scraper = BPSPublicationScraper(registry=self.registry) if BPSPublicationScraper else None
         self.extractor = PDFExtractionPipeline()
         self.structurer = JSONStructureBuilder()
         self.embedder = VectorEmbedder()
         self.doc_store = DocumentStore()
         self.vector_store = BPSVectorStore()
+        self.pg_store = getattr(self.vector_store, "pg_store", None) or PostgresVectorStore()
+
+    @staticmethod
+    def _resolve_local_pdf(path_str: Optional[str]) -> Optional[Path]:
+        """Resolves local PDF path including cross-machine/container data_publikasi/ subpaths."""
+        if not path_str:
+            return None
+        raw = str(path_str).strip()
+        p = Path(raw)
+        if p.exists():
+            return p
+        norm = raw.replace("\\", "/")
+        lower = norm.lower()
+        if "/data_publikasi/" in lower:
+            idx = lower.rfind("/data_publikasi/") + len("/data_publikasi/")
+            sub = norm[idx:].lstrip("/")
+            if sub and ".." not in sub.split("/"):
+                cand = settings.DATA_DIR / sub
+                if cand.exists():
+                    return cand
+        return None
 
     def process_single_pdf(
         self,
@@ -244,6 +271,8 @@ class BPSPipelineOrchestrator:
                             return [clean_json_obj(x) for x in item]
                         return item
 
+                    self.pg_store.ensure_taxonomy_schema()
+
                     # 2. Upsert each statistical table
                     for tbl in extracted_doc.get("tabel_list", []):
                         raw_t_id = tbl.get("tabel_id", "t1")
@@ -255,8 +284,8 @@ class BPSPipelineOrchestrator:
                             """
                             INSERT INTO statistical_tables (
                                 table_id, doc_id, doc_title, table_number, table_title,
-                                halaman, kecamatan, tahun, satuan, sumber, catatan, kolom, records
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
+                                halaman, kecamatan, tahun, satuan, sumber, catatan, kolom, records, source_type
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, 'pdf_extraction')
                             ON CONFLICT (table_id) DO UPDATE SET
                                 doc_title = EXCLUDED.doc_title,
                                 table_title = EXCLUDED.table_title,
@@ -267,7 +296,8 @@ class BPSPipelineOrchestrator:
                                 sumber = EXCLUDED.sumber,
                                 catatan = EXCLUDED.catatan,
                                 kolom = EXCLUDED.kolom,
-                                records = EXCLUDED.records;
+                                records = EXCLUDED.records,
+                                source_type = 'pdf_extraction';
                             """,
                             (
                                 table_pk,
@@ -360,9 +390,9 @@ class BPSPipelineOrchestrator:
         total_indexed_chunks = 0
 
         for idx, item in enumerate(pending_items, 1):
-            file_path = Path(item["local_file_path"])
-            if not file_path.exists():
-                logger.error(f"File not found on disk: {file_path}")
+            file_path = self._resolve_local_pdf(item.get("local_file_path"))
+            if not file_path:
+                logger.error(f"File not found on disk: {item.get('local_file_path')}")
                 continue
 
             calc_pct = 45 + int((idx / max(1, total_pending)) * 50)
@@ -462,9 +492,9 @@ class BPSPipelineOrchestrator:
         total_indexed_chunks = 0
 
         for idx, item in enumerate(pending_items, 1):
-            file_path = Path(item["local_file_path"])
-            if not file_path.exists():
-                logger.error(f"File not found on disk: {file_path}")
+            file_path = self._resolve_local_pdf(item.get("local_file_path"))
+            if not file_path:
+                logger.error(f"File not found on disk: {item.get('local_file_path')}")
                 continue
 
             calc_pct = 45 + int((idx / max(1, total_pending)) * 50)
@@ -653,6 +683,156 @@ class BPSPipelineOrchestrator:
 
         print("🎉 [MODE: TEST COMPLETED] The pipeline successfully completed all stages!\n")
 
+    def _persist_and_index_api_tables(
+        self,
+        parent_pub_id: str,
+        parent_title: str,
+        parent_category: str,
+        tables: List[Dict[str, Any]],
+        progress_callback: Optional[Any] = None,
+    ) -> Dict[str, int]:
+        """Builds RAG chunks, generates embeddings if available, and persists API tables + chunks."""
+        if not tables:
+            return {"tables_saved": 0, "chunks_indexed": 0}
+
+        all_chunks: List[Dict[str, Any]] = []
+        for tbl in tables:
+            doc_meta = {
+                "dokumen_id": parent_pub_id,
+                "dokumen_sumber": parent_title,
+                "daerah": tbl.get("kecamatan") or "Kabupaten Demak",
+                "kategori": tbl.get("submenu_name") or parent_category,
+                "tanggal_publikasi": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                "tahun": str(tbl.get("tahun") or ""),
+            }
+            all_chunks.extend(self.structurer.structure_table_chunks(tbl, doc_meta))
+
+        embedded_chunks = all_chunks
+        if all_chunks:
+            try:
+                embedded_chunks = self.embedder.embed_rag_chunks(all_chunks)
+            except Exception as emb_err:
+                logger.warning(f"[API Tables] Embedding skipped/deferred ({emb_err}); storing FTS chunks without dense vector.")
+
+        tables_saved = self.pg_store.upsert_api_statistical_tables(
+            parent_pub_id=parent_pub_id,
+            parent_title=parent_title,
+            parent_category=parent_category,
+            tables=tables,
+            chunks_count=len(embedded_chunks),
+        )
+        chunks_indexed = 0
+        if embedded_chunks:
+            try:
+                chunks_indexed = self.vector_store.upsert_chunks(embedded_chunks)
+            except Exception as chunk_err:
+                logger.warning(f"[API Tables] Vector chunk upsert issue: {chunk_err}")
+
+        if progress_callback:
+            try:
+                progress_callback(log_msg=f"[{parent_pub_id}] Tersimpan {tables_saved} tabel API & {chunks_indexed} chunk RAG.")
+            except Exception:
+                pass
+        return {"tables_saved": tables_saved, "chunks_indexed": chunks_indexed}
+
+    def run_mode_api_statictables(
+        self,
+        max_pages: Optional[int] = None,
+        progress_callback: Optional[Any] = None,
+    ) -> Dict[str, int]:
+        """Ingests BPS Web API Static Tables with full Menu -> Submenu -> Subsubmenu taxonomy."""
+        subcats = self.api_client.fetch_subcategories()
+        subjects = self.api_client.fetch_all_subjects()
+        taxonomy = self.api_table_parser.build_taxonomy_lookup(subcats, subjects)
+
+        first_page = self.api_client.fetch_statictable_list(page=1)
+        total_pages = int(first_page.get("pages") or 1)
+        limit_pages = min(total_pages, max_pages) if max_pages else total_pages
+
+        parsed_tables: List[Dict[str, Any]] = []
+        for p in range(1, limit_pages + 1):
+            page_res = first_page if p == 1 else self.api_client.fetch_statictable_list(page=p)
+            items = page_res.get("items") or []
+            if not items:
+                break
+            if progress_callback:
+                try:
+                    progress_callback(
+                        phase=f"Tabel Statis API: halaman {p}/{limit_pages}",
+                        progress=20 + int((p / max(1, limit_pages)) * 55),
+                        processed=p,
+                        total=limit_pages,
+                    )
+                except Exception:
+                    pass
+            for meta in items:
+                tid = meta.get("table_id")
+                if tid is None:
+                    continue
+                detail = self.api_client.fetch_statictable_detail(tid)
+                if not detail:
+                    continue
+                parsed = self.api_table_parser.parse_statictable_payload(meta, detail, taxonomy)
+                if parsed:
+                    parsed_tables.append(parsed)
+
+        return self._persist_and_index_api_tables(
+            parent_pub_id=f"bps_api_statictable_{self.api_client.domain_id}",
+            parent_title=f"Katalog Tabel Statis Web API BPS Kabupaten Demak ({self.api_client.domain_id})",
+            parent_category="Web API BPS - Tabel Statis",
+            tables=parsed_tables,
+            progress_callback=progress_callback,
+        )
+
+    def run_mode_api_dynamic_tables(
+        self,
+        max_pages: Optional[int] = None,
+        progress_callback: Optional[Any] = None,
+    ) -> Dict[str, int]:
+        """Ingests BPS Web API Dynamic Tables (batching th max 3/request) with Menu taxonomy."""
+        subcats = self.api_client.fetch_subcategories()
+        subjects = self.api_client.fetch_all_subjects()
+        taxonomy = self.api_table_parser.build_taxonomy_lookup(subcats, subjects)
+
+        first_page = self.api_client.fetch_dynamic_variables(page=1)
+        total_pages = int(first_page.get("pages") or 1)
+        limit_pages = min(total_pages, max_pages) if max_pages else total_pages
+
+        parsed_tables: List[Dict[str, Any]] = []
+        for p in range(1, limit_pages + 1):
+            page_res = first_page if p == 1 else self.api_client.fetch_dynamic_variables(page=p)
+            items = page_res.get("items") or []
+            if not items:
+                break
+            if progress_callback:
+                try:
+                    progress_callback(
+                        phase=f"Tabel Dinamis API: halaman {p}/{limit_pages}",
+                        progress=20 + int((p / max(1, limit_pages)) * 55),
+                        processed=p,
+                        total=limit_pages,
+                    )
+                except Exception:
+                    pass
+            for var_meta in items:
+                vid = var_meta.get("var_id")
+                if vid is None:
+                    continue
+                data_payload = self.api_client.fetch_dynamic_data_all_years(vid, max_years_per_request=3)
+                if not data_payload:
+                    continue
+                parsed = self.api_table_parser.parse_dynamic_data_payload(var_meta, data_payload, taxonomy)
+                if parsed:
+                    parsed_tables.append(parsed)
+
+        return self._persist_and_index_api_tables(
+            parent_pub_id=f"bps_api_dynamic_{self.api_client.domain_id}",
+            parent_title=f"Katalog Tabel Dinamis Web API BPS Kabupaten Demak ({self.api_client.domain_id})",
+            parent_category="Web API BPS - Tabel Dinamis",
+            tables=parsed_tables,
+            progress_callback=progress_callback,
+        )
+
     def test_query(
         self,
         query: str,
@@ -706,13 +886,16 @@ def main():
     parser.add_argument(
         "--mode",
         type=str,
-        choices=["statis", "all", "test"],
+        choices=["statis", "all", "test", "api_statictable", "api_dynamic", "api_all"],
         default="statis",
         help=(
             "Operational mode for the pipeline:\n"
-            "  statis : (Default) Scrapes the first 2 pages of BPS catalog, downloads & indexes new PDFs.\n"
-            "  all    : Scrapes deep historical catalog (50 pages) and downloads/indexes all new PDFs.\n"
-            "  test   : Scrapes page 1, ingests 1 recent PDF, and runs automatic retrieval proof."
+            "  statis          : (Default) Scrapes the first 2 pages of BPS catalog, downloads & indexes new PDFs.\n"
+            "  all             : Scrapes deep historical catalog (50 pages) and downloads/indexes all new PDFs.\n"
+            "  test            : Scrapes page 1, ingests 1 recent PDF, and runs automatic retrieval proof.\n"
+            "  api_statictable : Fetches official BPS Static Tables with Menu/Submenu/Subsubmenu hierarchy.\n"
+            "  api_dynamic     : Fetches official BPS Dynamic Variables/Tables (3-year batches) with hierarchy.\n"
+            "  api_all         : Fetches both BPS Static and Dynamic Tables."
         )
     )
     parser.add_argument(
@@ -772,6 +955,13 @@ def main():
         orchestrator.run_mode_all(max_pages=pages)
     elif args.mode == "test":
         orchestrator.run_mode_test()
+    elif args.mode == "api_statictable":
+        orchestrator.run_mode_api_statictables(max_pages=args.max_pages)
+    elif args.mode == "api_dynamic":
+        orchestrator.run_mode_api_dynamic_tables(max_pages=args.max_pages)
+    elif args.mode == "api_all":
+        orchestrator.run_mode_api_statictables(max_pages=args.max_pages)
+        orchestrator.run_mode_api_dynamic_tables(max_pages=args.max_pages)
 
 
 if __name__ == "__main__":

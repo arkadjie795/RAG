@@ -88,6 +88,18 @@ const csvDownloadUrl = computed(() => {
           <h3 class="text-base font-extrabold text-slate-900 mt-2 leading-snug">
             {{ tableData?.judul_tabel || (errorMessage ? 'Gagal Memuat Tabel' : 'Memuat Tabel...') }}
           </h3>
+          <div
+            v-if="tableData?.menu_name"
+            class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-indigo-800"
+          >
+            <span class="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200">Menu: {{ tableData.menu_name }}</span>
+            <span class="text-slate-400">›</span>
+            <span class="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800">Submenu: {{ tableData.submenu_name }}</span>
+            <template v-if="tableData.subsubmenu_name && tableData.subsubmenu_name !== tableData.submenu_name">
+              <span class="text-slate-400">›</span>
+              <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">Subsubmenu: {{ tableData.subsubmenu_name }}</span>
+            </template>
+          </div>
           <p class="text-xs text-slate-500 mt-0.5">
             Sumber: {{ tableData?.sumber || 'BPS Kabupaten Demak' }} • Hal. {{ tableData?.halaman || '-' }} • Tahun {{ tableData?.tahun || '-' }}
           </p>

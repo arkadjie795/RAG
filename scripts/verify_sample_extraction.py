@@ -192,8 +192,17 @@ def resolve_sample_pdf(
     Uses local_file_path if present, else cached sample or downloads into verify_samples/.
     """
     if local_file_path:
-        raw_candidate = Path(local_file_path)
-        for candidate in (raw_candidate, PROJECT_ROOT / raw_candidate):
+        raw_str = str(local_file_path).strip()
+        raw_candidate = Path(raw_str)
+        candidates = [raw_candidate, PROJECT_ROOT / raw_candidate]
+        norm = raw_str.replace("\\", "/")
+        lower = norm.lower()
+        if "/data_publikasi/" in lower:
+            idx = lower.rfind("/data_publikasi/") + len("/data_publikasi/")
+            sub = norm[idx:].lstrip("/")
+            if sub and ".." not in sub.split("/"):
+                candidates.append(settings.DATA_DIR / sub)
+        for candidate in candidates:
             if _is_valid_pdf_file(candidate):
                 return candidate, f"local_file_path ({candidate})"
 
@@ -372,8 +381,8 @@ def _apply_full_publication_tables(
     upsert_sql = """
         INSERT INTO statistical_tables (
             table_id, doc_id, doc_title, table_number, table_title,
-            halaman, kecamatan, tahun, satuan, sumber, catatan, kolom, records
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
+            halaman, kecamatan, tahun, satuan, sumber, catatan, kolom, records, source_type
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, 'pdf_extraction')
         ON CONFLICT (table_id) DO UPDATE SET
             doc_title = COALESCE(NULLIF(EXCLUDED.doc_title, ''), statistical_tables.doc_title),
             table_number = COALESCE(NULLIF(EXCLUDED.table_number, ''), statistical_tables.table_number),
@@ -385,7 +394,8 @@ def _apply_full_publication_tables(
             sumber = EXCLUDED.sumber,
             catatan = EXCLUDED.catatan,
             kolom = EXCLUDED.kolom,
-            records = EXCLUDED.records
+            records = EXCLUDED.records,
+            source_type = 'pdf_extraction'
     """
     with get_db_cursor(commit=True) as cur:
         for tbl in extracted_tables:

@@ -7,6 +7,7 @@ import {
   FileText,
   AlertCircle,
   Grid,
+  Globe,
   RotateCcw
 } from 'lucide-vue-next'
 import {
@@ -14,16 +15,20 @@ import {
   getPublicationTables,
   verifyPublication,
   getStatisticalTables,
+  getBpsApiTables,
+  crossCheckBpsTable,
   getTableDetail,
   getPublicationConversionPreview
 } from '../../lib/api'
 
 import PublicationsTab from '../../components/admin/data-explorer/PublicationsTab.vue'
 import IndexedTablesTab from '../../components/admin/data-explorer/IndexedTablesTab.vue'
+import BpsApiTablesTab from '../../components/admin/data-explorer/BpsApiTablesTab.vue'
 import PublicationVerifyModal from '../../components/admin/data-explorer/PublicationVerifyModal.vue'
 import ProofOfDataDrawer from '../../components/admin/data-explorer/ProofOfDataDrawer.vue'
 import PublicationConversionModal from '../../components/admin/data-explorer/PublicationConversionModal.vue'
 import PublicationPdfModal from '../../components/admin/data-explorer/PublicationPdfModal.vue'
+import TableCrossCheckModal from '../../components/admin/data-explorer/TableCrossCheckModal.vue'
 
 const KECAMATAN_LIST = [
   'Bonang', 'Demak', 'Dempet', 'Gajah', 'Guntur', 'Karanganyar',
@@ -31,12 +36,13 @@ const KECAMATAN_LIST = [
   'Sayung', 'Wedung', 'Wonosalam'
 ]
 
-// Active Tab ('publications' | 'tables')
+// Active Tab ('publications' | 'tables' | 'bps_api')
 const activeTab = ref('publications')
 
 // Shared Header Metrics & Error State
 const totalPubs = ref(0)
 const totalTablesOverall = ref(0)
+const totalBpsApiTables = ref(0)
 const errorMessage = ref('')
 
 // Tab 1: Publications State
@@ -46,12 +52,30 @@ const pubPage = ref(1)
 const pageSize = ref(25)
 const pubTotalPages = computed(() => Math.ceil(totalPubs.value / pageSize.value) || 1)
 
-// Tab 2: Indexed Tables State
+// Tab 2: Indexed PDF Tables State
 const indexedTables = ref([])
 const totalFilteredTables = ref(0)
 const isLoadingIndexedTables = ref(false)
 const tablePage = ref(1)
 const tableTotalPages = computed(() => Math.ceil(totalFilteredTables.value / pageSize.value) || 1)
+
+// Tab 3: Dedicated BPS Web API Tables State (Separated from PDF)
+const bpsApiTables = ref([])
+const totalFilteredBpsTables = ref(0)
+const bpsApiFacets = ref({ menus: [], submenus: [], subsubmenus: [], counts_by_type: {} })
+const isLoadingBpsTables = ref(false)
+const bpsTablePage = ref(1)
+const bpsTableTotalPages = computed(() => Math.ceil(totalFilteredBpsTables.value / pageSize.value) || 1)
+const filterApiSourceType = ref('')
+const filterApiMenu = ref('')
+const filterApiSubmenu = ref('')
+const filterApiSubsubmenu = ref('')
+
+// Cross-Check Modal State (BPS API vs PDF)
+const activeCrossCheckModal = ref(false)
+const isLoadingCrossCheck = ref(false)
+const crossCheckData = ref(null)
+const crossCheckError = ref('')
 
 // Unified Filters State
 const filterSearch = ref('')
@@ -86,18 +110,24 @@ const conversionError = ref('')
 const activePdfModal = ref(false)
 const activePdfPub = ref(null)
 
-const isCurrentTabLoading = computed(() =>
-  activeTab.value === 'publications' ? isLoadingPubs.value : isLoadingIndexedTables.value
-)
+const isCurrentTabLoading = computed(() => {
+  if (activeTab.value === 'publications') return isLoadingPubs.value
+  if (activeTab.value === 'tables') return isLoadingIndexedTables.value
+  return isLoadingBpsTables.value
+})
 
 const hasActiveFilters = computed(() =>
-  Boolean(filterSearch.value || filterKecamatan.value || filterTahun.value || filterKategori.value)
+  Boolean(
+    filterSearch.value || filterKecamatan.value || filterTahun.value || filterKategori.value ||
+    filterApiSourceType.value || filterApiMenu.value || filterApiSubmenu.value || filterApiSubsubmenu.value
+  )
 )
 
 let debounceTimer = null
 
 onMounted(() => {
   fetchPublications()
+  fetchBpsApiSummaryCount()
 })
 
 function switchTab(tab) {
@@ -105,8 +135,10 @@ function switchTab(tab) {
   activeTab.value = tab
   if (tab === 'publications') {
     fetchPublications()
-  } else {
+  } else if (tab === 'tables') {
     fetchIndexedTables()
+  } else {
+    fetchBpsApiTables()
   }
 }
 
@@ -116,9 +148,12 @@ function debounceFetch() {
     if (activeTab.value === 'publications') {
       pubPage.value = 1
       fetchPublications()
-    } else {
+    } else if (activeTab.value === 'tables') {
       tablePage.value = 1
       fetchIndexedTables()
+    } else {
+      bpsTablePage.value = 1
+      fetchBpsApiTables()
     }
   }, 400)
 }
@@ -127,9 +162,12 @@ function applyFilters() {
   if (activeTab.value === 'publications') {
     pubPage.value = 1
     fetchPublications()
-  } else {
+  } else if (activeTab.value === 'tables') {
     tablePage.value = 1
     fetchIndexedTables()
+  } else {
+    bpsTablePage.value = 1
+    fetchBpsApiTables()
   }
 }
 
@@ -138,14 +176,29 @@ function resetFilters() {
   filterKecamatan.value = ''
   filterTahun.value = ''
   filterKategori.value = ''
+  filterApiSourceType.value = ''
+  filterApiMenu.value = ''
+  filterApiSubmenu.value = ''
+  filterApiSubsubmenu.value = ''
   applyFilters()
+}
+
+function resetApiTaxonomy() {
+  filterApiSourceType.value = ''
+  filterApiMenu.value = ''
+  filterApiSubmenu.value = ''
+  filterApiSubsubmenu.value = ''
+  bpsTablePage.value = 1
+  fetchBpsApiTables()
 }
 
 function refreshCurrentTab() {
   if (activeTab.value === 'publications') {
     fetchPublications()
-  } else {
+  } else if (activeTab.value === 'tables') {
     fetchIndexedTables()
+  } else {
+    fetchBpsApiTables()
   }
 }
 
@@ -242,6 +295,96 @@ function nextTablePage() {
     tablePage.value++
     fetchIndexedTables()
   }
+}
+
+async function fetchBpsApiSummaryCount() {
+  try {
+    const res = await getBpsApiTables({ limit: 1, offset: 0 })
+    if (res?.success) {
+      const counts = res.facets?.counts_by_type || {}
+      totalBpsApiTables.value = (counts.bps_api_statictable || 0) + (counts.bps_api_dynamic || 0)
+    }
+  } catch {
+    // non-fatal badge fetch
+  }
+}
+
+async function fetchBpsApiTables() {
+  isLoadingBpsTables.value = true
+  errorMessage.value = ''
+  try {
+    const params = {
+      search: filterSearch.value || undefined,
+      tahun: filterTahun.value || undefined,
+      source_type: filterApiSourceType.value || undefined,
+      menu_name: filterApiMenu.value || undefined,
+      submenu_name: filterApiSubmenu.value || undefined,
+      subsubmenu_name: filterApiSubsubmenu.value || undefined,
+      limit: pageSize.value,
+      offset: (bpsTablePage.value - 1) * pageSize.value
+    }
+    const res = await getBpsApiTables(params)
+    if (res.success === false || res.error) {
+      errorMessage.value = res.error || 'Gagal memuat tabel Web API BPS.'
+      bpsApiTables.value = []
+      totalFilteredBpsTables.value = 0
+    } else {
+      bpsApiTables.value = res.items || []
+      totalFilteredBpsTables.value = res.total || 0
+      bpsApiFacets.value = res.facets || { menus: [], submenus: [], subsubmenus: [], counts_by_type: {} }
+      const counts = bpsApiFacets.value.counts_by_type || {}
+      totalBpsApiTables.value = (counts.bps_api_statictable || 0) + (counts.bps_api_dynamic || 0)
+    }
+  } catch (err) {
+    console.error('Error fetching BPS API tables:', err)
+    errorMessage.value = err.message || 'Koneksi ke backend server gagal.'
+    bpsApiTables.value = []
+    totalFilteredBpsTables.value = 0
+  } finally {
+    isLoadingBpsTables.value = false
+  }
+}
+
+function prevBpsTablePage() {
+  if (bpsTablePage.value > 1) {
+    bpsTablePage.value--
+    fetchBpsApiTables()
+  }
+}
+
+function nextBpsTablePage() {
+  if (bpsTablePage.value < bpsTableTotalPages.value) {
+    bpsTablePage.value++
+    fetchBpsApiTables()
+  }
+}
+
+async function openCrossCheck({ tableId, pdfTableId = '', searchPdf = '' }) {
+  activeCrossCheckModal.value = true
+  isLoadingCrossCheck.value = true
+  crossCheckError.value = ''
+  try {
+    const res = await crossCheckBpsTable(tableId, {
+      pdf_table_id: pdfTableId || undefined,
+      search_pdf: searchPdf || undefined
+    })
+    crossCheckData.value = res
+  } catch (err) {
+    crossCheckError.value = err.message || 'Gagal memuat data cross-check dengan PDF publikasi.'
+  } finally {
+    isLoadingCrossCheck.value = false
+  }
+}
+
+function openCrossCheckForTable(tableId) {
+  crossCheckData.value = null
+  openCrossCheck({ tableId })
+}
+
+function closeCrossCheckModal() {
+  activeCrossCheckModal.value = false
+  crossCheckData.value = null
+  crossCheckError.value = ''
 }
 
 async function togglePublication(docId) {
@@ -406,9 +549,24 @@ function closePdfViewer() {
               : 'text-slate-600 hover:text-slate-900'"
           >
             <Grid class="w-4 h-4" :class="activeTab === 'tables' ? 'text-emerald-600' : 'text-slate-400'" />
-            <span>Tabel Statistik Terindeks</span>
+            <span>Tabel PDF Terindeks</span>
             <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
               {{ totalTablesOverall.toLocaleString('id-ID') }}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            @click="switchTab('bps_api')"
+            class="px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center space-x-2"
+            :class="activeTab === 'bps_api'
+              ? 'bg-white text-indigo-800 shadow-2xs border border-slate-200/80'
+              : 'text-slate-600 hover:text-slate-900'"
+          >
+            <Globe class="w-4 h-4" :class="activeTab === 'bps_api' ? 'text-indigo-600' : 'text-slate-400'" />
+            <span>Tabel Web API BPS</span>
+            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800">
+              {{ totalBpsApiTables.toLocaleString('id-ID') }}
             </span>
           </button>
         </div>
@@ -475,7 +633,7 @@ function closePdfViewer() {
           </div>
         </div>
 
-        <div>
+        <div v-if="activeTab !== 'bps_api'">
           <label class="block text-[11px] font-bold text-slate-600 mb-1">Wilayah / Kecamatan:</label>
           <select
             v-model="filterKecamatan"
@@ -508,7 +666,7 @@ function closePdfViewer() {
           </select>
         </div>
 
-        <div>
+        <div v-if="activeTab !== 'bps_api'">
           <label class="block text-[11px] font-bold text-slate-600 mb-1">Kategori Data:</label>
           <div class="flex items-center space-x-2">
             <select
@@ -560,9 +718,9 @@ function closePdfViewer() {
       @next-page="nextPubPage"
     />
 
-    <!-- TAB 2: INDEXED STATISTICAL TABLES -->
+    <!-- TAB 2: INDEXED STATISTICAL TABLES (PDF EXTRACTION) -->
     <IndexedTablesTab
-      v-else
+      v-else-if="activeTab === 'tables'"
       :tables="indexedTables"
       :total-tables="totalFilteredTables"
       :is-loading="isLoadingIndexedTables"
@@ -574,6 +732,40 @@ function closePdfViewer() {
       @preview-publication="openConversionPreview"
       @prev-page="prevTablePage"
       @next-page="nextTablePage"
+    />
+
+    <!-- TAB 3: DEDICATED BPS WEB API TABLES (STATIC & DYNAMIC + CROSS-CHECK) -->
+    <BpsApiTablesTab
+      v-else
+      :tables="bpsApiTables"
+      :total-tables="totalFilteredBpsTables"
+      :facets="bpsApiFacets"
+      v-model:filterSourceType="filterApiSourceType"
+      v-model:filterMenu="filterApiMenu"
+      v-model:filterSubmenu="filterApiSubmenu"
+      v-model:filterSubsubmenu="filterApiSubsubmenu"
+      :is-loading="isLoadingBpsTables"
+      :error-message="errorMessage"
+      :current-page="bpsTablePage"
+      :total-pages="bpsTableTotalPages"
+      :page-size="pageSize"
+      @apply-filters="applyFilters"
+      @reset-taxonomy="resetApiTaxonomy"
+      @open-table-detail="openProofOfData"
+      @open-cross-check="openCrossCheckForTable"
+      @prev-page="prevBpsTablePage"
+      @next-page="nextBpsTablePage"
+    />
+
+    <TableCrossCheckModal
+      :open="activeCrossCheckModal"
+      :is-loading="isLoadingCrossCheck"
+      :cross-check-data="crossCheckData"
+      :error-message="crossCheckError"
+      @close="closeCrossCheckModal"
+      @select-pdf-candidate="openCrossCheck"
+      @search-pdf-candidates="openCrossCheck"
+      @view-pdf="openPdfViewer"
     />
 
     <!-- MODALS & DRAWER -->

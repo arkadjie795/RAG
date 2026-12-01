@@ -261,3 +261,186 @@ class BPSWebApiClient:
                 downloaded_paths.append(path)
 
         return downloaded_paths
+
+    # ------------------------------------------------------------------
+    # Official BPS Statistical Tables API (Taxonomy, Static & Dynamic)
+    # ------------------------------------------------------------------
+
+    def _redact_key(self, text: Any) -> str:
+        """Scrubs secret BPS API key from any log or exception text."""
+        msg = str(text or "")
+        if self.api_key:
+            msg = msg.replace(self.api_key, "***")
+        return msg
+
+    def _get_api_json(self, path: str, timeout: float = 30.0, max_retries: int = 4) -> Dict[str, Any]:
+        """Executes a GET request against webapi.bps.go.id with key redaction and 429 backoff."""
+        url = f"{self.base_url}/{path.strip('/')}/key/{self.api_key}/"
+        for attempt in range(max_retries + 1):
+            try:
+                if attempt > 0:
+                    time.sleep(0.35)
+                resp = self.client.get(url, timeout=timeout)
+                if resp.status_code in (429, 502, 503, 504):
+                    if attempt < max_retries:
+                        retry_after = None
+                        try:
+                            hdrs = getattr(resp, "headers", None) or {}
+                            ra_raw = hdrs.get("Retry-After") or hdrs.get("retry-after")
+                            if ra_raw:
+                                retry_after = float(ra_raw)
+                        except (TypeError, ValueError):
+                            retry_after = None
+                        delay = retry_after if retry_after is not None else min(12.0, 1.5 * (2 ** attempt))
+                        logger.warning(
+                            f"[BPSWebApiClient] HTTP {resp.status_code} rate-limit on {self._redact_key(url)}; "
+                            f"retrying in {delay:.1f}s (attempt {attempt + 1}/{max_retries})"
+                        )
+                        time.sleep(delay)
+                        continue
+                    logger.warning(f"[BPSWebApiClient] HTTP {resp.status_code} persisted on {self._redact_key(url)}")
+                    return {}
+                if resp.status_code != 200:
+                    logger.warning(f"[BPSWebApiClient] HTTP {resp.status_code} on {self._redact_key(url)}")
+                    return {}
+                payload = resp.json()
+                if not isinstance(payload, dict):
+                    return {}
+                if payload.get("status") != "OK":
+                    err_msg = payload.get("message") or payload.get("error") or payload.get("status")
+                    logger.warning(f"[BPSWebApiClient] API non-OK on {path}: {self._redact_key(err_msg)}")
+                    return payload
+                return payload
+            except Exception as exc:
+                if attempt < max_retries and isinstance(exc, httpx.TimeoutException):
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                logger.error(f"[BPSWebApiClient] Request error on {path}: {self._redact_key(exc)}")
+                return {}
+        return {}
+
+    def _extract_list_page(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Extracts pagination metadata and items from standard BPS [meta, items] response."""
+        data = payload.get("data")
+        if payload.get("status") != "OK" or not isinstance(data, list) or len(data) < 2:
+            return {"items": [], "page": 1, "pages": 0, "total": 0}
+        meta = data[0] if isinstance(data[0], dict) else {}
+        items = data[1] if isinstance(data[1], list) else []
+        return {
+            "items": items,
+            "page": int(meta.get("page", 1) or 1),
+            "pages": int(meta.get("pages", 1) or 1),
+            "total": int(meta.get("total", len(items)) or len(items)),
+        }
+
+    def fetch_subcategories(self) -> List[Dict[str, Any]]:
+        """Fetches top-level BPS menu categories (subcat) for the configured domain."""
+        payload = self._get_api_json(f"list/model/subcat/lang/ind/domain/{self.domain_id}")
+        return self._extract_list_page(payload)["items"]
+
+    def fetch_all_subjects(self, max_pages: int = 20) -> List[Dict[str, Any]]:
+        """Fetches all BPS submenu subjects with parent subcat mappings across pages."""
+        all_subjects: List[Dict[str, Any]] = []
+        for page in range(1, max_pages + 1):
+            payload = self._get_api_json(f"list/model/subject/lang/ind/domain/{self.domain_id}/page/{page}")
+            parsed = self._extract_list_page(payload)
+            items = parsed["items"]
+            if not items:
+                break
+            all_subjects.extend(items)
+            if page >= parsed["pages"]:
+                break
+            time.sleep(0.15)
+        return all_subjects
+
+    def fetch_statictable_list(self, page: int = 1, keyword: Optional[str] = None) -> Dict[str, Any]:
+        """Fetches one page of static tables (list/model/statictable)."""
+        path = f"list/model/statictable/lang/ind/domain/{self.domain_id}/page/{page}"
+        if keyword:
+            from urllib.parse import quote
+            path += f"/keyword/{quote(str(keyword).strip())}"
+        payload = self._get_api_json(path)
+        return self._extract_list_page(payload)
+
+    def fetch_statictable_detail(self, table_id: Any) -> Dict[str, Any]:
+        """Fetches detail payload (HTML table, excel link, sub_id, subcsa) for a static table."""
+        time.sleep(0.35)
+        payload = self._get_api_json(f"view/model/statictable/lang/ind/domain/{self.domain_id}/id/{table_id}")
+        if payload.get("status") != "OK" or payload.get("data-availability") == "list-not-available":
+            return {}
+        data = payload.get("data")
+        return data if isinstance(data, dict) else {}
+
+    def fetch_dynamic_variables(self, page: int = 1, subject_id: Optional[Any] = None) -> Dict[str, Any]:
+        """Fetches one page of dynamic statistical variables (list/model/var)."""
+        path = f"list/model/var/lang/ind/domain/{self.domain_id}/page/{page}"
+        if subject_id is not None:
+            path += f"/subject/{subject_id}"
+        payload = self._get_api_json(path)
+        return self._extract_list_page(payload)
+
+    def fetch_dynamic_years(self, var_id: Any) -> List[Dict[str, Any]]:
+        """Fetches available period/year IDs (list/model/th) required by model/data."""
+        all_years: List[Dict[str, Any]] = []
+        for page in range(1, 10):
+            payload = self._get_api_json(f"list/model/th/domain/{self.domain_id}/var/{var_id}/page/{page}")
+            parsed = self._extract_list_page(payload)
+            items = parsed["items"]
+            if not items:
+                break
+            all_years.extend(items)
+            if page >= parsed["pages"]:
+                break
+        return all_years
+
+    def fetch_dynamic_data(self, var_id: Any, th_param: str) -> Dict[str, Any]:
+        """Fetches dynamic table datacontent for a specific th_id batch (max 3 years allowed by BPS API)."""
+        time.sleep(0.35)
+        payload = self._get_api_json(f"list/model/data/domain/{self.domain_id}/var/{var_id}/th/{th_param}")
+        if payload.get("status") != "OK" or payload.get("data-availability") == "list-not-available":
+            return {}
+        return payload
+
+    def fetch_dynamic_data_all_years(self, var_id: Any, max_years_per_request: int = 3) -> Dict[str, Any]:
+        """
+        Fetches all available years for a dynamic variable by chunking th_ids
+        into batches of at most 3 (enforced by webapi.bps.go.id) and merging datacontent.
+        """
+        year_items = self.fetch_dynamic_years(var_id)
+        if not year_items:
+            return {}
+
+        th_ids = [str(item["th_id"]) for item in year_items if item.get("th_id") is not None]
+        if not th_ids:
+            return {}
+
+        batch_size = max(1, min(3, int(max_years_per_request)))
+        merged: Dict[str, Any] = {}
+        merged_datacontent: Dict[str, Any] = {}
+        seen_tahun: Dict[str, Dict[str, Any]] = {}
+
+        for idx in range(0, len(th_ids), batch_size):
+            batch = th_ids[idx:idx + batch_size]
+            batch_payload = self.fetch_dynamic_data(var_id, ";".join(batch))
+            if not batch_payload or batch_payload.get("status") != "OK":
+                continue
+            if not merged:
+                merged = dict(batch_payload)
+            for yr in batch_payload.get("tahun") or []:
+                yr_val = str(yr.get("val"))
+                seen_tahun[yr_val] = yr
+            dc = batch_payload.get("datacontent") or {}
+            if isinstance(dc, dict):
+                merged_datacontent.update(dc)
+            if idx + batch_size < len(th_ids):
+                time.sleep(0.15)
+
+        if not merged:
+            return {}
+
+        merged["tahun"] = sorted(
+            seen_tahun.values(),
+            key=lambda x: str(x.get("label") or x.get("th") or x.get("val")),
+        )
+        merged["datacontent"] = merged_datacontent
+        return merged

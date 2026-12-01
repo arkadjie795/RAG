@@ -48,6 +48,17 @@ CREATE INDEX IF NOT EXISTS idx_st_doc_id ON statistical_tables (doc_id);
 CREATE INDEX IF NOT EXISTS idx_st_kecamatan ON statistical_tables (kecamatan);
 CREATE INDEX IF NOT EXISTS idx_st_tahun ON statistical_tables (tahun);
 
+-- Non-destructive extension for Official BPS Web API Tables & Menu/Submenu/Subsubmenu Hierarchy
+ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'pdf_extraction';
+ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS menu_name TEXT;
+ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS submenu_name TEXT;
+ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS subsubmenu_name TEXT;
+ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS api_hierarchy JSONB DEFAULT '{}'::jsonb;
+
+CREATE INDEX IF NOT EXISTS idx_st_source_type ON statistical_tables (source_type);
+CREATE INDEX IF NOT EXISTS idx_st_menu_name ON statistical_tables (menu_name);
+CREATE INDEX IF NOT EXISTS idx_st_submenu_name ON statistical_tables (submenu_name);
+
 -- 3. Vector Chunks Storage with pgvector & Full-Text Search
 CREATE TABLE IF NOT EXISTS vector_chunks (
     chunk_id TEXT PRIMARY KEY,

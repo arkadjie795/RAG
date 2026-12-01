@@ -53,14 +53,13 @@ flowchart TD
 
 ---
 
-## 3. Catatan Roadmap Masa Depan: Penarikan Langsung API Tabel BPS
+## 3. Jalur Terimplementasi: Penarikan Langsung API Tabel Statis & Dinamis BPS + Cross-Check PDF
 
-> [!IMPORTANT]
-> **Rencana Pengembangan Lanjutan (Next Phase Ingestion):**
-> Saat ini `BPSWebApiClient` baru memanfaatkan API **katalog publikasi** (`model/publication`) sehingga seluruh tabel statistik masih diperoleh dari hasil ekstraksi PDF.
->
-> Ke depannya, sistem direncanakan untuk **menambahkan penarikan data tabel langsung dari Web API Resmi BPS (`webapi.bps.go.id`)**:
-> - **Tabel Statis (`model/statictable`):** Menarik tabel statistik terstandar BPS langsung dalam format terstruktur tanpa bergantung penuh pada parsing PDF.
-> - **Tabel Dinamis (`model/data` / `model/var` / `model/turvar`):** Menarik series data variabel statistik Kabupaten Demak per kecamatan/tahun secara granular dan langsung menyimpannya ke `statistical_tables` (JSONB) serta memproduksi chunk `vector_chunks` (`pgvector`) untuk AI maupun tampilan human-readable di Admin Explorer.
->
-> Dengan kombinasi **Ekstraksi Publikasi PDF + API Tabel Statis/Dinamis**, cakupan data statistik akan jauh lebih presisi dan lengkap.
+> [!TIP]
+> **Status Implementasi (`2026-12-01`): SUDAH TERIMPLEMENTASI**
+> Selain ekstraksi publikasi PDF (`source_type = 'pdf_extraction'`), `BPSWebApiClient` dan `BPSTableApiParser` kini terhubung langsung ke Web API Resmi BPS (`webapi.bps.go.id`) untuk Domain `3321`:
+> - **Tabel Statis (`model/statictable` -> `source_type = 'bps_api_statictable'`):** Mengambil detail tabel HTML resmi (resolusi `colspan`/`rowspan`) beserta hierarki lengkap **Menu (`subcat`) → Submenu (`subject`) → Subsubmenu (`subcsa`)**.
+> - **Tabel Dinamis (`model/var`, `model/th`, `model/data` -> `source_type = 'bps_api_dynamic'`):** Otomatis memecah permintaan tahun (`th_id`) per batch maksimal **3 tahun per request** sesuai aturan Web API BPS, mendekode kunci komposit `datacontent`, menjaga nilai `NIL` (`-`) dan `ZERO` (`0`), serta menyimpan taksonomi Menu → Submenu → Subsubmenu di `statistical_tables` dan `vector_chunks`.
+> - **View Terpisah & Cross-Check PDF (`/admin/data`):**
+>   - **Tab Katalog Publikasi PDF** & **Tab Tabel PDF Terindeks** tetap terisolasi hanya untuk hasil PDF.
+>   - **Tab Tabel Web API BPS** menyediakan penjelajah khusus tabel API dengan filter bertingkat *Menu → Submenu → Subsubmenu* serta modal **Cross-Check PDF** (`GET /api/data/bps-tables/{table_id}/cross-check`) untuk membandingkan angka resmi API BPS secara berdampingan dengan tabel hasil ekstraksi PDF publikasi.

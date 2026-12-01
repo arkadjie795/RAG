@@ -59,9 +59,13 @@ docker compose up -d --build
 ## Changelog
 
 ### 2026-12-01
-- **Resolusi Path PDF Lintas-Mesin (`data_publikasi/`) pada Data Explorer**:
-  - Memperbarui `resolve_safe_publication_pdf_path` dan endpoint `GET /api/data/publication/{doc_id}/verify` di [`api/routers/data_viewer.py`](api/routers/data_viewer.py) agar memetakan ulang subpath relatif `data_publikasi/...` dari mesin/container lain ke folder `DATA_DIR` lokal sambil tetap memblokir *path traversal* di luar direktori yang diizinkan.
-  - Menambahkan unit test regresi pada [`tests/test_data_viewer_human_readable.py`](tests/test_data_viewer_human_readable.py) (`17/17` test lulus).
+- **Integrasi Penarikan Tabel Statis & Dinamis Web API BPS + View Terpisah & Cross-Check PDF**:
+  - Memperluas [`modules/ingestion/bps_api_client.py`](modules/ingestion/bps_api_client.py) dan menambahkan [`modules/ingestion/bps_table_parser.py`](modules/ingestion/bps_table_parser.py) untuk menarik **Tabel Statis** (`model/statictable`) dan **Tabel Dinamis** (`model/var`, `model/th`, `model/data` dengan batching maks. 3 tahun per request serta *429 Retry-After backoff*), sekaligus menyimpan hierarki lengkap **Menu (`subcat`) → Submenu (`subject`) → Subsubmenu (`subcsa`) → Judul Tabel → Isi Tabel**.
+  - Memperluas skema PostgreSQL secara non-destruktif (`ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS`: `source_type`, `menu_name`, `submenu_name`, `subsubmenu_name`, `api_hierarchy`) pada [`modules/storage/postgres_schema.sql`](modules/storage/postgres_schema.sql) & [`modules/storage/postgres_store.py`](modules/storage/postgres_store.py), memperkaya chunk RAG pada [`modules/structuring/json_builder.py`](modules/structuring/json_builder.py), serta menambahkan mode pipeline `api_statictable`, `api_dynamic`, dan `api_all` pada [`main.py`](main.py) & [`api/routers/ingestion.py`](api/routers/ingestion.py).
+  - Menambahkan endpoint & antarmuka **Tabel Web API BPS** yang terpisah sepenuhnya dari tabel PDF (`GET /api/data/bps-tables` + [`BpsApiTablesTab.vue`](frontend/src/components/admin/data-explorer/BpsApiTablesTab.vue)) lengkap dengan filter bertingkat *Menu → Submenu → Subsubmenu*, pemicu API di [`IngestionHubView.vue`](frontend/src/views/admin/IngestionHubView.vue), dan modal **Cross-Check Data (API BPS vs Ekstraksi PDF)** (`GET /api/data/bps-tables/{table_id}/cross-check` + [`TableCrossCheckModal.vue`](frontend/src/components/admin/data-explorer/TableCrossCheckModal.vue)).
+- **Sinkronisasi PDF & Re-ekstraksi Publikasi Digital Bertabel Nol**:
+  - Menyalin 586 berkas PDF (`2,7 GB`) ke server `10.133.21.24:/home/bpsdemak/apps/RAG3321/data_publikasi/` serta menyelaraskan resolusi subpath `data_publikasi/` lintas-mesin pada [`api/routers/data_viewer.py`](api/routers/data_viewer.py), [`main.py`](main.py), dan [`scripts/verify_sample_extraction.py`](scripts/verify_sample_extraction.py).
+  - Menjalankan re-ekstraksi non-destruktif pada publikasi PDF digital yang sebelumnya bertabel nol/rusak dan memperbarui [`docs/ARCHITECTURE_AND_SYSTEM_FLOW.md`](docs/ARCHITECTURE_AND_SYSTEM_FLOW.md).
 
 ### 2026-11-30
 - **Sinkronisasi Arsip PDF Server & Peningkatan Verifikasi Ekstraksi**:

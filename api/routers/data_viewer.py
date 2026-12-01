@@ -292,7 +292,7 @@ def get_publications_list(
         clean_kategori = _clean_param(kategori)
 
         with get_db_cursor() as cur:
-            where_clauses = ["1=1"]
+            where_clauses = ["COALESCE(p.download_status, '') != 'API_SYNCED'"]
             params: List[Any] = []
 
             if clean_search:
@@ -351,10 +351,11 @@ def get_publications_list(
             cur.execute(f"{cte_sql} SELECT COUNT(*) FROM ranked_pubs WHERE rn = 1", tuple(params))
             total = cur.fetchone()[0]
 
-            # Overall total valid tables across the database
+            # Overall total valid PDF tables across the database
             cur.execute(f"""
                 SELECT COUNT(*) FROM statistical_tables
-                WHERE {valid_table_cond};
+                WHERE {valid_table_cond}
+                  AND COALESCE(source_type, 'pdf_extraction') = 'pdf_extraction';
             """)
             total_tables_overall = cur.fetchone()[0]
 
@@ -823,7 +824,7 @@ def get_statistical_tables(
         clean_doc_id = _clean_param(doc_id)
 
         with get_db_cursor() as cur:
-            where_clauses = ["1=1"]
+            where_clauses = ["COALESCE(p.download_status, '') != 'API_SYNCED'"]
             params: List[Any] = []
 
             if clean_search:
@@ -841,6 +842,9 @@ def get_statistical_tables(
             if clean_doc_id:
                 where_clauses.append("st.doc_id = %s")
                 params.append(clean_doc_id)
+
+            # Isolate PDF-extracted tables from official BPS Web API tables (which have their own dedicated view)
+            where_clauses.append("COALESCE(st.source_type, 'pdf_extraction') = 'pdf_extraction'")
 
             # Exclude false-positive narrative text paragraphs and generic watermark placeholders
             where_clauses.append(_valid_table_sql("st"))
@@ -1042,7 +1046,8 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
                 """
                 SELECT st.table_id, st.doc_id, st.table_title, st.halaman, st.tahun, 'Umum' AS kategori, st.kecamatan AS daerah,
                        jsonb_array_length(st.records) AS row_count, jsonb_array_length(st.kolom) AS column_count,
-                       st.kolom, st.records, st.satuan, st.sumber, st.catatan, st.created_at, p.pdf_url
+                       st.kolom, st.records, st.satuan, st.sumber, st.catatan, st.created_at, p.pdf_url,
+                       COALESCE(st.source_type, 'pdf_extraction'), st.menu_name, st.submenu_name, st.subsubmenu_name, st.api_hierarchy
                 FROM statistical_tables st
                 LEFT JOIN publications p ON st.doc_id = p.publication_id
                 WHERE st.table_id = %s
@@ -1062,6 +1067,12 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
             structured_rows = normalize_table_rows(headers_json, raw_data_json)
             aligned_plain_rows = [[c["raw"] for c in r["cells"]] for r in structured_rows]
             quality_warning = detect_merged_column_warning(raw_data_json)
+
+            source_type = row[16] if len(row) > 16 and row[16] else "pdf_extraction"
+            menu_name = row[17] if len(row) > 17 else None
+            submenu_name = row[18] if len(row) > 18 else None
+            subsubmenu_name = row[19] if len(row) > 19 else None
+            api_hierarchy = row[20] if len(row) > 20 and isinstance(row[20], dict) else (json.loads(row[20]) if len(row) > 20 and row[20] else {})
 
             # Fetch natural language representation from vector_chunks
             cur.execute(
@@ -1104,6 +1115,11 @@ def get_table_detail(table_id: str) -> Dict[str, Any]:
                     "catatan": row[13],
                     "created_at": row[14].isoformat() if row[14] else None,
                     "pdf_url": row[15] if len(row) > 15 and row[15] else "",
+                    "source_type": source_type,
+                    "menu_name": menu_name,
+                    "submenu_name": submenu_name,
+                    "subsubmenu_name": subsubmenu_name,
+                    "api_hierarchy": api_hierarchy,
                     "quality_warning": quality_warning,
                 }
             }
@@ -1162,4 +1178,418 @@ def export_table_csv(table_id: str) -> Response:
         raise
     except Exception as ex:
         logger.error(f"[DataViewerRouter] Error exporting CSV for '{table_id}': {ex}")
+        raise HTTPException(status_code=500, detail=str(ex))
+
+
+_CROSSCHECK_STOPWORDS = frozenset({
+    "tabel", "table", "menurut", "di", "dan", "yang", "dari", "ke", "pada",
+    "kabupaten", "demak", "kecamatan", "tahun", "jumlah", "banyaknya",
+    "persentase", "rata-rata", "rata", "data", "dalam", "angka", "menjelaskan",
+})
+
+
+def _extract_crosscheck_keywords(title: str, submenu_name: Optional[str] = None) -> List[str]:
+    """Extracts informative Indonesian statistical keywords for matching API tables against PDF tables."""
+    raw_words = re.findall(r"[a-zA-Z0-9]+", f"{title or ''} {submenu_name or ''}".lower())
+    seen: set = set()
+    keywords: List[str] = []
+    for w in raw_words:
+        if len(w) < 3 or w in _CROSSCHECK_STOPWORDS or w.isdigit() or w in seen:
+            continue
+        seen.add(w)
+        keywords.append(w)
+    if not keywords:
+        for w in raw_words:
+            if len(w) >= 3 and w not in seen:
+                seen.add(w)
+                keywords.append(w)
+    return keywords[:5]
+
+
+def _normalize_entity_key(val: Any) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", str(val or "").lower())).strip()
+
+
+def _build_crosscheck_row_comparison(
+    api_headers: List[str],
+    api_structured_rows: List[Dict[str, Any]],
+    pdf_headers: List[str],
+    pdf_structured_rows: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Aligns rows sharing the same first-column entity label between API BPS and PDF tables."""
+    pdf_by_key: Dict[str, List[Dict[str, Any]]] = {}
+    for row in pdf_structured_rows:
+        cells = row.get("cells") or []
+        if not cells:
+            continue
+        key = _normalize_entity_key(cells[0].get("display"))
+        if key and key not in pdf_by_key:
+            pdf_by_key[key] = cells
+
+    comparisons: List[Dict[str, Any]] = []
+    for row in api_structured_rows[:50]:
+        cells = row.get("cells") or []
+        if not cells:
+            continue
+        entity = cells[0].get("display") or ""
+        key = _normalize_entity_key(entity)
+        pdf_cells = pdf_by_key.get(key)
+        api_vals = [
+            {"col": api_headers[i] if i < len(api_headers) else f"Kolom {i+1}", "display": c.get("display"), "status": c.get("status")}
+            for i, c in enumerate(cells[1:], 1)
+        ]
+        pdf_vals = (
+            [
+                {"col": pdf_headers[i] if i < len(pdf_headers) else f"Kolom {i+1}", "display": c.get("display"), "status": c.get("status")}
+                for i, c in enumerate(pdf_cells[1:], 1)
+            ]
+            if pdf_cells
+            else []
+        )
+        comparisons.append({
+            "entity": entity,
+            "matched_in_pdf": pdf_cells is not None,
+            "api_values": api_vals,
+            "pdf_values": pdf_vals,
+        })
+    return comparisons
+
+
+@router.get("/bps-tables")
+def get_bps_api_tables(
+    search: Optional[str] = Query(None, description="Pencarian judul atau topik tabel Web API BPS"),
+    source_type: Optional[str] = Query(None, description="all_api | bps_api_statictable | bps_api_dynamic"),
+    menu_name: Optional[str] = Query(None, description="Filter Menu Utama (subcat BPS)"),
+    submenu_name: Optional[str] = Query(None, description="Filter Submenu (subject BPS)"),
+    subsubmenu_name: Optional[str] = Query(None, description="Filter Subsubmenu (subcsa BPS)"),
+    tahun: Optional[str] = Query(None, description="Filter tahun rujukan"),
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+) -> Dict[str, Any]:
+    """
+    Returns Official BPS Web API tables (Static & Dynamic) separated from PDF-extracted tables,
+    along with cascading Menu -> Submenu -> Subsubmenu taxonomy facets.
+    """
+    try:
+        limit_val = getattr(limit, "default", limit) if hasattr(limit, "default") else limit
+        offset_val = getattr(offset, "default", offset) if hasattr(offset, "default") else offset
+        if not isinstance(limit_val, int):
+            limit_val = 25
+        if not isinstance(offset_val, int):
+            offset_val = 0
+
+        clean_search = _clean_param(search)
+        clean_source = _clean_param(source_type)
+        clean_menu = _clean_param(menu_name)
+        clean_submenu = _clean_param(submenu_name)
+        clean_subsubmenu = _clean_param(subsubmenu_name)
+        clean_tahun = _clean_param(tahun)
+
+        with get_db_cursor() as cur:
+            where_clauses = ["COALESCE(st.source_type, 'pdf_extraction') IN ('bps_api_statictable', 'bps_api_dynamic')"]
+            params: List[Any] = []
+
+            if clean_source in ("bps_api_statictable", "bps_api_dynamic"):
+                where_clauses.append("st.source_type = %s")
+                params.append(clean_source)
+            if clean_menu:
+                where_clauses.append("COALESCE(st.menu_name, 'Umum') = %s")
+                params.append(clean_menu)
+            if clean_submenu:
+                where_clauses.append("COALESCE(st.submenu_name, 'Umum') = %s")
+                params.append(clean_submenu)
+            if clean_subsubmenu:
+                where_clauses.append("COALESCE(st.subsubmenu_name, '') = %s")
+                params.append(clean_subsubmenu)
+            if clean_tahun:
+                where_clauses.append("st.tahun ILIKE %s")
+                params.append(f"%{clean_tahun}%")
+            if clean_search:
+                where_clauses.append(
+                    "(st.table_title ILIKE %s OR st.menu_name ILIKE %s OR st.submenu_name ILIKE %s OR st.subsubmenu_name ILIKE %s)"
+                )
+                params.extend([f"%{clean_search}%"] * 4)
+
+            where_sql = " AND ".join(where_clauses)
+            cur.execute(f"SELECT COUNT(*) FROM statistical_tables st WHERE {where_sql}", tuple(params))
+            total = cur.fetchone()[0]
+
+            cur.execute(
+                f"""
+                SELECT st.table_id, st.doc_id,
+                       COALESCE(NULLIF(st.doc_title, ''), p.title, st.doc_id) AS doc_title,
+                       COALESCE(st.table_number, '') AS table_number,
+                       st.table_title, st.tahun, st.kecamatan AS daerah,
+                       jsonb_array_length(st.records) AS row_count,
+                       jsonb_array_length(st.kolom) AS column_count,
+                       st.satuan, st.sumber,
+                       st.source_type, st.menu_name, st.submenu_name, st.subsubmenu_name,
+                       st.api_hierarchy, st.created_at
+                FROM statistical_tables st
+                LEFT JOIN publications p ON st.doc_id = p.publication_id
+                WHERE {where_sql}
+                ORDER BY st.menu_name ASC NULLS LAST, st.submenu_name ASC NULLS LAST, st.table_title ASC
+                LIMIT %s OFFSET %s
+                """,
+                tuple(params + [limit_val, offset_val]),
+            )
+            rows = cur.fetchall()
+
+            items = []
+            for r in rows:
+                hier = r[15] if isinstance(r[15], dict) else (json.loads(r[15]) if r[15] else {})
+                items.append({
+                    "table_id": r[0],
+                    "doc_id": r[1],
+                    "doc_title": r[2],
+                    "table_number": r[3] or "",
+                    "judul_tabel": r[4],
+                    "tahun": r[5] or "-",
+                    "daerah": r[6] or "Kabupaten Demak",
+                    "row_count": r[7] or 0,
+                    "column_count": r[8] or 0,
+                    "satuan": r[9] or "",
+                    "sumber": r[10] or "BPS Kabupaten Demak",
+                    "source_type": r[11] or "bps_api_statictable",
+                    "menu_name": r[12] or "Umum",
+                    "submenu_name": r[13] or "Umum",
+                    "subsubmenu_name": r[14] or r[13] or "Umum",
+                    "api_hierarchy": hier,
+                    "created_at": r[16].isoformat() if r[16] else None,
+                })
+
+            # Collect taxonomy facets across all synced API tables
+            cur.execute(
+                """
+                SELECT COALESCE(menu_name, 'Umum'),
+                       COALESCE(submenu_name, 'Umum'),
+                       COALESCE(subsubmenu_name, ''),
+                       source_type,
+                       COUNT(*)
+                FROM statistical_tables
+                WHERE COALESCE(source_type, 'pdf_extraction') IN ('bps_api_statictable', 'bps_api_dynamic')
+                GROUP BY 1, 2, 3, 4
+                ORDER BY 1, 2, 3
+                """
+            )
+            facet_rows = cur.fetchall()
+            menus: List[str] = []
+            submenus: List[str] = []
+            subsubmenus: List[str] = []
+            counts_by_type = {"bps_api_statictable": 0, "bps_api_dynamic": 0}
+            for m_name, sm_name, ssm_name, stype, cnt in facet_rows:
+                if m_name and m_name not in menus:
+                    menus.append(m_name)
+                if sm_name and (not clean_menu or m_name == clean_menu) and sm_name not in submenus:
+                    submenus.append(sm_name)
+                if ssm_name and (not clean_submenu or sm_name == clean_submenu) and ssm_name not in subsubmenus:
+                    subsubmenus.append(ssm_name)
+                if stype in counts_by_type:
+                    counts_by_type[stype] += int(cnt or 0)
+
+            return {
+                "success": True,
+                "total": total,
+                "items": items,
+                "facets": {
+                    "menus": menus,
+                    "submenus": submenus,
+                    "subsubmenus": subsubmenus,
+                    "counts_by_type": counts_by_type,
+                },
+                "limit": limit_val,
+                "offset": offset_val,
+            }
+    except Exception as ex:
+        logger.error(f"[DataViewerRouter] Error fetching BPS API tables: {ex}")
+        return {
+            "success": False,
+            "total": 0,
+            "items": [],
+            "facets": {"menus": [], "submenus": [], "subsubmenus": [], "counts_by_type": {}},
+            "error": str(ex),
+        }
+
+
+@router.get("/bps-tables/{table_id}/cross-check")
+def cross_check_bps_table_with_pdf(
+    table_id: str,
+    pdf_table_id: Optional[str] = Query(None, description="ID tabel hasil ekstraksi PDF pembanding"),
+    search_pdf: Optional[str] = Query(None, description="Kata kunci pencarian manual tabel PDF pembanding"),
+) -> Dict[str, Any]:
+    """
+    Compares an Official BPS Web API table against matching PDF-extracted publication tables
+    side-by-side so admins can verify publication extraction consistency against API ground truth.
+    """
+    try:
+        clean_pdf_id = _clean_param(pdf_table_id)
+        clean_search_pdf = _clean_param(search_pdf)
+
+        with get_db_cursor() as cur:
+            cur.execute(
+                """
+                SELECT st.table_id, st.doc_id,
+                       COALESCE(NULLIF(st.doc_title, ''), p.title, st.doc_id) AS doc_title,
+                       st.table_title, st.tahun, st.kecamatan, st.kolom, st.records,
+                       st.satuan, st.sumber, st.catatan,
+                       st.source_type, st.menu_name, st.submenu_name, st.subsubmenu_name, st.api_hierarchy
+                FROM statistical_tables st
+                LEFT JOIN publications p ON st.doc_id = p.publication_id
+                WHERE st.table_id = %s
+                """,
+                (table_id,),
+            )
+            api_row = cur.fetchone()
+            if not api_row:
+                raise HTTPException(status_code=404, detail=f"Tabel API BPS '{table_id}' tidak ditemukan.")
+
+            api_headers_raw = api_row[6] if isinstance(api_row[6], list) else (json.loads(api_row[6]) if api_row[6] else [])
+            api_records_raw = api_row[7] if isinstance(api_row[7], list) else (json.loads(api_row[7]) if api_row[7] else [])
+            api_headers = clean_column_headers(api_headers_raw)
+            api_structured = normalize_table_rows(api_headers_raw, api_records_raw)
+            api_hier = api_row[15] if isinstance(api_row[15], dict) else (json.loads(api_row[15]) if api_row[15] else {})
+
+            keywords = (
+                _extract_crosscheck_keywords(clean_search_pdf)
+                if clean_search_pdf
+                else _extract_crosscheck_keywords(api_row[3], api_row[13])
+            )
+
+            valid_pdf_sql = _valid_table_sql("st")
+            cand_where = [
+                "COALESCE(st.source_type, 'pdf_extraction') = 'pdf_extraction'",
+                valid_pdf_sql,
+            ]
+            cand_params: List[Any] = []
+            if keywords:
+                or_parts = []
+                for kw in keywords:
+                    or_parts.append("(st.table_title ILIKE %s OR st.doc_title ILIKE %s)")
+                    cand_params.extend([f"%{kw}%", f"%{kw}%"])
+                cand_where.append("(" + " OR ".join(or_parts) + ")")
+
+            cur.execute(
+                f"""
+                SELECT st.table_id, st.doc_id,
+                       COALESCE(NULLIF(st.doc_title, ''), p.title, st.doc_id) AS doc_title,
+                       st.table_title, st.halaman, st.tahun, st.kecamatan,
+                       jsonb_array_length(st.records) AS row_count,
+                       jsonb_array_length(st.kolom) AS column_count,
+                       st.satuan, st.sumber, st.records
+                FROM statistical_tables st
+                LEFT JOIN publications p ON st.doc_id = p.publication_id
+                WHERE {' AND '.join(cand_where)}
+                ORDER BY st.tahun DESC, st.created_at DESC
+                LIMIT 40
+                """,
+                tuple(cand_params),
+            )
+            raw_candidates = cur.fetchall()
+
+            scored_candidates: List[Dict[str, Any]] = []
+            api_year_tokens = set(re.findall(r"(?:19|20)\d{2}", str(api_row[4] or "")))
+            for cr in raw_candidates:
+                haystack = f"{cr[3] or ''} {cr[2] or ''}".lower()
+                matched_kws = [kw for kw in keywords if kw in haystack]
+                score = len(matched_kws) * 20
+                if cr[5] and str(cr[5]) in api_year_tokens:
+                    score += 15
+                if (cr[6] or "").lower() == (api_row[5] or "").lower():
+                    score += 5
+                cand_recs = cr[11] if isinstance(cr[11], list) else []
+                scored_candidates.append({
+                    "table_id": cr[0],
+                    "doc_id": cr[1],
+                    "doc_title": cr[2] or cr[1],
+                    "judul_tabel": cr[3],
+                    "halaman": cr[4],
+                    "tahun": cr[5],
+                    "daerah": cr[6],
+                    "row_count": cr[7] or 0,
+                    "column_count": cr[8] or 0,
+                    "satuan": cr[9] or "",
+                    "sumber": cr[10] or "",
+                    "match_score": min(100, score),
+                    "matched_keywords": matched_kws,
+                    "quality_warning": detect_merged_column_warning(cand_recs),
+                })
+
+            scored_candidates.sort(key=lambda c: (-c["match_score"], -(c["row_count"] or 0)))
+            top_candidates = scored_candidates[:10]
+
+            selected_pdf_id = clean_pdf_id or (top_candidates[0]["table_id"] if top_candidates else None)
+            selected_pdf_table: Optional[Dict[str, Any]] = None
+            row_comparison: List[Dict[str, Any]] = []
+
+            if selected_pdf_id:
+                cur.execute(
+                    """
+                    SELECT st.table_id, st.doc_id,
+                           COALESCE(NULLIF(st.doc_title, ''), p.title, st.doc_id) AS doc_title,
+                           st.table_title, st.halaman, st.tahun, st.kecamatan,
+                           st.kolom, st.records, st.satuan, st.sumber, st.catatan
+                    FROM statistical_tables st
+                    LEFT JOIN publications p ON st.doc_id = p.publication_id
+                    WHERE st.table_id = %s
+                    """,
+                    (selected_pdf_id,),
+                )
+                pdf_row = cur.fetchone()
+                if pdf_row:
+                    pdf_headers_raw = pdf_row[7] if isinstance(pdf_row[7], list) else (json.loads(pdf_row[7]) if pdf_row[7] else [])
+                    pdf_records_raw = pdf_row[8] if isinstance(pdf_row[8], list) else (json.loads(pdf_row[8]) if pdf_row[8] else [])
+                    pdf_headers = clean_column_headers(pdf_headers_raw)
+                    pdf_structured = normalize_table_rows(pdf_headers_raw, pdf_records_raw)
+                    selected_pdf_table = {
+                        "table_id": pdf_row[0],
+                        "doc_id": pdf_row[1],
+                        "doc_title": pdf_row[2] or pdf_row[1],
+                        "judul_tabel": pdf_row[3],
+                        "halaman": pdf_row[4],
+                        "tahun": pdf_row[5],
+                        "daerah": pdf_row[6],
+                        "headers": pdf_headers,
+                        "structured_rows": pdf_structured,
+                        "row_count": len(pdf_structured),
+                        "column_count": len(pdf_headers),
+                        "satuan": pdf_row[9] or "",
+                        "sumber": pdf_row[10] or "",
+                        "catatan": pdf_row[11] or "",
+                        "quality_warning": detect_merged_column_warning(pdf_records_raw),
+                    }
+                    row_comparison = _build_crosscheck_row_comparison(
+                        api_headers, api_structured, pdf_headers, pdf_structured
+                    )
+
+            return {
+                "success": True,
+                "keywords_used": keywords,
+                "api_table": {
+                    "table_id": api_row[0],
+                    "doc_id": api_row[1],
+                    "doc_title": api_row[2],
+                    "judul_tabel": api_row[3],
+                    "tahun": api_row[4] or "-",
+                    "daerah": api_row[5] or "Kabupaten Demak",
+                    "headers": api_headers,
+                    "structured_rows": api_structured,
+                    "row_count": len(api_structured),
+                    "column_count": len(api_headers),
+                    "satuan": api_row[8] or "",
+                    "sumber": api_row[9] or "",
+                    "catatan": api_row[10] or "",
+                    "source_type": api_row[11] or "bps_api_statictable",
+                    "menu_name": api_row[12] or "Umum",
+                    "submenu_name": api_row[13] or "Umum",
+                    "subsubmenu_name": api_row[14] or api_row[13] or "Umum",
+                    "api_hierarchy": api_hier,
+                },
+                "candidates": top_candidates,
+                "selected_pdf_table": selected_pdf_table,
+                "row_comparison": row_comparison,
+            }
+    except HTTPException:
+        raise
+    except Exception as ex:
+        logger.error(f"[DataViewerRouter] Error cross-checking table '{table_id}': {ex}")
         raise HTTPException(status_code=500, detail=str(ex))

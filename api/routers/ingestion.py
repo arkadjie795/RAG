@@ -160,6 +160,19 @@ def _run_crawler_task(mode: str, max_pages: int, pdf_path: Optional[str]):
             job_manager.update(f"3. Menjalankan deep ingest Web API BPS ({batch_count} arsip publikasi)...", 35)
             job_manager.log(f"[Info] Menelusuri arsip historis hingga {batch_count} publikasi. Seluruh halaman dokumen PDF akan diekstrak penuh.")
             orchestrator.run_mode_all(max_pages=max_pages, progress_callback=_on_progress)
+        elif mode == "api_statictable":
+            job_manager.update("3. Menarik Tabel Statis Resmi Web API BPS (Domain 3321)...", 30)
+            job_manager.log("[API Tabel Statis] Memuat Menu (subcat) -> Submenu (subject) -> Subsubmenu (subcsa) & tabel HTML resmi BPS.")
+            orchestrator.run_mode_api_statictables(max_pages=max_pages, progress_callback=_on_progress)
+        elif mode == "api_dynamic":
+            job_manager.update("3. Menarik Tabel Dinamis Resmi Web API BPS (Domain 3321)...", 30)
+            job_manager.log("[API Tabel Dinamis] Memuat variabel statistik, batch tahun maks. 3 th/request, & hierarki menu BPS.")
+            orchestrator.run_mode_api_dynamic_tables(max_pages=max_pages, progress_callback=_on_progress)
+        elif mode == "api_all":
+            job_manager.update("3a. Menarik Tabel Statis Resmi Web API BPS...", 25)
+            orchestrator.run_mode_api_statictables(max_pages=max_pages, progress_callback=_on_progress)
+            job_manager.update("3b. Menarik Tabel Dinamis Resmi Web API BPS...", 60)
+            orchestrator.run_mode_api_dynamic_tables(max_pages=max_pages, progress_callback=_on_progress)
         elif mode == "pdf" and pdf_path:
             target_path = Path(pdf_path)
             if not target_path.exists():

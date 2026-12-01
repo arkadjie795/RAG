@@ -490,6 +490,123 @@ class TestDataViewerHumanReadable(unittest.TestCase):
             client.get("/api/data/tables")
             tbl_sql = mock_cur_tbl.execute.call_args_list[0][0][0]
             self.assertIn(sql_st_alias.strip(), tbl_sql)
+            self.assertIn("pdf_extraction", tbl_sql)
+
+    def test_bps_tables_endpoint_returns_taxonomy_and_facets(self):
+        mock_cur = MagicMock()
+        mock_cur.fetchone.return_value = (1,)
+        mock_cur.fetchall.side_effect = [
+            [
+                (
+                    "bps_dyn_296",
+                    "bps_api_dynamic_3321",
+                    "Katalog Tabel Dinamis Web API BPS Kabupaten Demak (3321)",
+                    "API-D-296",
+                    "Jumlah Menara Telekomunikasi Menurut Kecamatan",
+                    "2023",
+                    "Kabupaten Demak",
+                    15,
+                    2,
+                    "Unit",
+                    "BPS Demak",
+                    "bps_api_dynamic",
+                    "Ekonomi dan Perdagangan",
+                    "Komunikasi",
+                    "Ilmu Pengetahuan, Teknologi, dan Inovasi",
+                    {"subcat_id": 2, "sub_id": 2, "subcsa_id": 538},
+                    None,
+                )
+            ],
+            [("Ekonomi dan Perdagangan", "Komunikasi", "Ilmu Pengetahuan, Teknologi, dan Inovasi", "bps_api_dynamic", 1)],
+        ]
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = mock_cur
+        mock_ctx.__exit__.return_value = False
+
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
+            resp = client.get("/api/data/bps-tables?menu_name=Ekonomi%20dan%20Perdagangan")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertTrue(body["success"])
+            self.assertEqual(body["total"], 1)
+            item = body["items"][0]
+            self.assertEqual(item["menu_name"], "Ekonomi dan Perdagangan")
+            self.assertEqual(item["submenu_name"], "Komunikasi")
+            self.assertEqual(item["subsubmenu_name"], "Ilmu Pengetahuan, Teknologi, dan Inovasi")
+            self.assertEqual(item["source_type"], "bps_api_dynamic")
+            self.assertIn("Ekonomi dan Perdagangan", body["facets"]["menus"])
+            self.assertIn("Komunikasi", body["facets"]["submenus"])
+
+    def test_bps_table_cross_check_matches_pdf_tables(self):
+        mock_cur = MagicMock()
+        # 1) API table detail query
+        # 2) Candidate PDF tables search query
+        # 3) Selected PDF table full detail query
+        mock_cur.fetchone.side_effect = [
+            (
+                "bps_dyn_296",
+                "bps_api_dynamic_3321",
+                "Katalog Tabel Dinamis Web API BPS Kabupaten Demak",
+                "Jumlah Menara Telekomunikasi Menurut Kecamatan",
+                "2023",
+                "Kabupaten Demak",
+                ["Kecamatan", "2023"],
+                [{"Kecamatan": "Mranggen", "2023": 57}, {"Kecamatan": "Bonang", "2023": 14}],
+                "Unit",
+                "Diskominfo Demak",
+                "",
+                "bps_api_dynamic",
+                "Ekonomi dan Perdagangan",
+                "Komunikasi",
+                "Ilmu Pengetahuan, Teknologi, dan Inovasi",
+                {"var_id": "296"},
+            ),
+            (
+                "pub_pdf_1_p45_t1",
+                "pub_pdf_1",
+                "Kabupaten Demak Dalam Angka 2024",
+                "Tabel 8.1.1 Banyaknya Menara Telekomunikasi Menurut Kecamatan",
+                45,
+                "2023",
+                "Kabupaten Demak",
+                ["Kecamatan", "Jumlah Menara"],
+                [{"Kecamatan": "Mranggen", "Jumlah Menara": 57}, {"Kecamatan": "Bonang", "Jumlah Menara": 15}],
+                "Unit",
+                "BPS Demak",
+                "",
+            ),
+        ]
+        mock_cur.fetchall.return_value = [
+            (
+                "pub_pdf_1_p45_t1",
+                "pub_pdf_1",
+                "Kabupaten Demak Dalam Angka 2024",
+                "Tabel 8.1.1 Banyaknya Menara Telekomunikasi Menurut Kecamatan",
+                45,
+                "2023",
+                "Kabupaten Demak",
+                2,
+                2,
+                "Unit",
+                "BPS Demak",
+                [],
+            )
+        ]
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__.return_value = mock_cur
+        mock_ctx.__exit__.return_value = False
+
+        with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
+            resp = client.get("/api/data/bps-tables/bps_dyn_296/cross-check")
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertTrue(body["success"])
+            self.assertEqual(body["api_table"]["menu_name"], "Ekonomi dan Perdagangan")
+            self.assertEqual(len(body["candidates"]), 1)
+            self.assertEqual(body["candidates"][0]["table_id"], "pub_pdf_1_p45_t1")
+            self.assertIsNotNone(body["selected_pdf_table"])
+            self.assertGreaterEqual(len(body["row_comparison"]), 2)
+            self.assertEqual(body["row_comparison"][0]["entity"], "Mranggen")
 
 
 if __name__ == "__main__":
