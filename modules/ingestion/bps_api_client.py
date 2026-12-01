@@ -291,7 +291,8 @@ class BPSWebApiClient:
                                 retry_after = float(ra_raw)
                         except (TypeError, ValueError):
                             retry_after = None
-                        delay = retry_after if retry_after is not None else min(12.0, 1.5 * (2 ** attempt))
+                        backoff = min(60.0, 5.0 * (2 ** attempt))
+                        delay = max(retry_after, backoff) if retry_after is not None else backoff
                         logger.warning(
                             f"[BPSWebApiClient] HTTP {resp.status_code} rate-limit on {self._redact_key(url)}; "
                             f"retrying in {delay:.1f}s (attempt {attempt + 1}/{max_retries})"
