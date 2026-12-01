@@ -8,8 +8,11 @@ echo   Dual-Portal System: Public AI Assistant + Admin Management Hub
 echo ==============================================================================
 echo.
 
-:: Detect Python (Prioritize Python 3.12 with project dependencies)
+:: Detect Python (Prioritize installed Python environments)
 set PYTHON_CMD=python
+if exist "C:\Users\bpsde\AppData\Local\Programs\Python\Python313\python.exe" (
+    set "PYTHON_CMD=C:\Users\bpsde\AppData\Local\Programs\Python\Python313\python.exe"
+)
 if exist "C:\Users\arkadjie\AppData\Local\Programs\Python\Python312\python.exe" (
     set "PYTHON_CMD=C:\Users\arkadjie\AppData\Local\Programs\Python\Python312\python.exe"
 )

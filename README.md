@@ -66,6 +66,8 @@ docker compose up -d --build
 - **Sinkronisasi PDF & Re-ekstraksi Publikasi Digital Bertabel Nol**:
   - Menyalin 586 berkas PDF (`2,7 GB`) ke server `10.133.21.24:/home/bpsdemak/apps/RAG3321/data_publikasi/` serta menyelaraskan resolusi subpath `data_publikasi/` lintas-mesin pada [`api/routers/data_viewer.py`](api/routers/data_viewer.py), [`main.py`](main.py), dan [`scripts/verify_sample_extraction.py`](scripts/verify_sample_extraction.py).
   - Menjalankan re-ekstraksi non-destruktif pada publikasi PDF digital yang sebelumnya bertabel nol/rusak dan memperbarui [`docs/ARCHITECTURE_AND_SYSTEM_FLOW.md`](docs/ARCHITECTURE_AND_SYSTEM_FLOW.md).
+- **Pembaruan Launcher & Pembersihan Berkas Uji**:
+  - Menambahkan deteksi environment Python 3.13 pada [`run_dashboard.bat`](run_dashboard.bat) serta menghapus berkas dummy `data_publikasi/demak/2026/01/sample_demak_test.pdf`.
 
 ### 2026-11-30
 - **Sinkronisasi Arsip PDF Server & Peningkatan Verifikasi Ekstraksi**:
