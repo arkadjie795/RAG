@@ -64,7 +64,7 @@ export async function sendPublicChatMessage(payload) {
   });
 }
 
-export async function streamPublicChatMessage(payload, onChunk, onMetadata) {
+export async function streamPublicChatMessage(payload, onChunk, onMetadata, onStatus) {
   const response = await fetch('/api/chat/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -95,6 +95,8 @@ export async function streamPublicChatMessage(payload, onChunk, onMetadata) {
             onChunk(parsed.token);
           } else if (parsed.type === 'metadata' && onMetadata) {
             onMetadata(parsed);
+          } else if (parsed.type === 'status' && onStatus) {
+            onStatus(parsed.message ?? '');
           }
         } catch (e) {
           console.warn('SSE parse error:', e);

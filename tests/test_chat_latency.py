@@ -7,9 +7,13 @@ import json
 import re
 
 import pytest
+from fastapi.testclient import TestClient
 from loguru import logger
 
+from chatbot.api import app
+from chatbot.bot import BPSChatbot
 from chatbot.config import ChatbotConfig, bot_config
+from chatbot.memory import ChatSession
 from chatbot.rag_feeder import RAGFeeder
 from modules.retrieval.hybrid_search import HybridRetriever
 from modules.storage.postgres_store import PostgresVectorStore
@@ -582,6 +586,113 @@ def test_ensure_vector_indexes_script_main_handles_success_and_error(monkeypatch
     assert script_mod.main() == 1
     captured_err = capsys.readouterr()
     assert "pg down" in captured_err.err
+
+
+def test_stream_ask_emits_status_before_retrieval(monkeypatch):
+    monkeypatch.setattr(ChatSession, "_get_db_conn", lambda self: None)
+    events = []
+    timings = {"search_ms": 12.5, "enrich_ms": 3.5, "total_ms": 16.0}
+
+    class SlowFeeder:
+        def feed_context(self, **kwargs):
+            events.append("feed_called")
+            return {
+                "context_text": "Demak 2024: 1.200.000",
+                "chunks": [],
+                "citations": [{"dokumen_sumber": "Demak Dalam Angka 2024"}],
+                "total_retrieved": 1,
+                "timings": timings,
+            }
+
+    class FakeLLM:
+        provider = "fake"
+
+        def stream_generate(self, prompt, system_prompt=None):
+            yield "1.200.000 "
+            yield "jiwa."
+
+    bot = BPSChatbot(feeder=SlowFeeder(), llm_client=FakeLLM(), warmup_background=False)
+    gen = bot.stream_ask("berapa penduduk demak 2024", session_id="s1")
+
+    first = next(gen)
+    events.append("status_yielded")
+    assert first["type"] == "status"
+    assert first["message"]
+    # Status must be yielded before feed_context is even invoked.
+    assert events == ["status_yielded"]
+
+    rest = list(gen)
+    assert "feed_called" in events
+    meta_events = [e for e in rest if e.get("type") == "metadata"]
+    done_events = [e for e in rest if e.get("type") == "done"]
+    assert len(meta_events) == 1
+    assert meta_events[0]["timings"] == timings
+    assert len(done_events) == 1
+    assert done_events[0]["timings"] == timings
+    assert done_events[0]["answer"] == "1.200.000 jiwa."
+
+
+def test_stream_ask_conversational_keeps_metadata_first(monkeypatch):
+    monkeypatch.setattr(ChatSession, "_get_db_conn", lambda self: None)
+
+    class UnusedFeeder:
+        def feed_context(self, **kwargs):
+            raise AssertionError("conversational turn must not invoke retrieval")
+
+    class FakeLLM:
+        provider = "fake"
+
+        def stream_generate(self, prompt, system_prompt=None):
+            yield "Halo!"
+
+    bot = BPSChatbot(feeder=UnusedFeeder(), llm_client=FakeLLM(), warmup_background=False)
+    streamed = list(bot.stream_ask("Halo", session_id="s2"))
+
+    assert streamed[0]["type"] == "metadata"
+    assert streamed[0]["mode"] == "conversational"
+    assert streamed[-1]["type"] == "done"
+
+
+def test_api_chat_stream_emits_status_event(monkeypatch):
+    monkeypatch.setattr(ChatSession, "_get_db_conn", lambda self: None)
+
+    class StubFeeder:
+        def feed_context(self, **kwargs):
+            return {
+                "context_text": "Penduduk 2024: 1.200.000",
+                "chunks": [],
+                "citations": [],
+                "total_retrieved": 0,
+                "timings": {"search_ms": 1.0, "enrich_ms": 0.5, "total_ms": 1.5},
+            }
+
+    class StubLLM:
+        provider = "fake"
+
+        def stream_generate(self, prompt, system_prompt=None):
+            yield "OK"
+
+    bot = BPSChatbot(feeder=StubFeeder(), llm_client=StubLLM(), warmup_background=False)
+    monkeypatch.setattr("chatbot.api.get_chatbot", lambda: bot)
+
+    client = TestClient(app)
+    with client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"message": "berapa penduduk demak 2024", "session_id": "s_sse"},
+    ) as resp:
+        assert resp.status_code == 200
+        events = [
+            json.loads(line[6:])
+            for line in resp.iter_lines()
+            if line.startswith("data: ")
+        ]
+
+    assert [e["type"] for e in events] == ["status", "metadata", "token", "done"]
+    assert events[0]["message"] == "Mencari data statistik..."
+    assert events[1]["timings"]["total_ms"] == 1.5
+
+
 
 
 

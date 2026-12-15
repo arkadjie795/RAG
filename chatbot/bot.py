@@ -300,6 +300,8 @@ class BPSChatbot:
             return
 
         # RAG Data Mode
+        yield {"type": "status", "message": "Mencari data statistik..."}
+
         effective_query = self._resolve_followup_query(question, session.history)
         rag_package = self.feeder.feed_context(
             query=effective_query,
@@ -310,13 +312,17 @@ class BPSChatbot:
         )
         context_str = rag_package["context_text"]
         citations = rag_package["citations"]
+        timings = rag_package.get("timings")
 
-        yield {
+        metadata_event = {
             "type": "metadata",
             "mode": "rag_data",
             "citations": citations,
             "total_references": len(citations)
         }
+        if timings is not None:
+            metadata_event["timings"] = timings
+        yield metadata_event
 
         prompt = DATA_QUERY_PROMPT_TEMPLATE.format(
             context=context_str,
@@ -333,12 +339,15 @@ class BPSChatbot:
         session.add_user_message(question)
         session.add_assistant_message(full_answer)
 
-        yield {
+        done_event = {
             "type": "done",
             "answer": full_answer,
             "citations": citations,
             "session_id": session_id
         }
+        if timings is not None:
+            done_event["timings"] = timings
+        yield done_event
 
     def clear_memory(self, session_id: str = "default") -> None:
         """Resets the history of a specific session."""

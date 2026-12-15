@@ -168,7 +168,7 @@
               <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75"></span>
               <span class="relative inline-flex rounded-full h-2 w-2 bg-sky-500"></span>
             </span>
-            <span>Mencari data resmi di database BPS Demak...</span>
+            <span>{{ loadingStatus }}</span>
           </div>
         </div>
       </div>
@@ -199,7 +199,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, shallowRef } from 'vue'
 import {
   MessageSquareText,
   Send,
@@ -222,9 +222,12 @@ const QUICK_PROMPTS = [
   'Siapa nama Kepala BPS Kabupaten Demak saat ini?'
 ]
 
+const DEFAULT_LOADING_STATUS = 'Mencari data resmi di database BPS Demak...'
+
 const messages = ref([])
 const inputQuery = ref('')
 const isLoading = ref(false)
+const loadingStatus = shallowRef(DEFAULT_LOADING_STATUS)
 const selectedKecamatan = ref('')
 const selectedTahun = ref('')
 
@@ -240,6 +243,7 @@ async function sendMessage() {
   // Add user message
   messages.value.push({ role: 'user', content: query })
   inputQuery.value = ''
+  loadingStatus.value = DEFAULT_LOADING_STATUS
   isLoading.value = true
 
   // Add placeholder assistant message for streaming typing effect
@@ -269,6 +273,12 @@ async function sendMessage() {
           if (meta.citations) {
             assistantMsg.citations = meta.citations
           }
+        },
+        (status) => {
+          const nextStatus = typeof status === 'string' ? status : status?.message
+          if (nextStatus) {
+            loadingStatus.value = nextStatus
+          }
         }
       )
       if (!assistantMsg.content.trim()) {
@@ -285,6 +295,7 @@ async function sendMessage() {
     assistantMsg.content = `Terjadi kendala saat menghubungi server data: ${error.message}. Silakan coba lagi.`
   } finally {
     isLoading.value = false
+    loadingStatus.value = DEFAULT_LOADING_STATUS
   }
 }
 
