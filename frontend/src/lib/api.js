@@ -64,6 +64,12 @@ export async function sendPublicChatMessage(payload) {
   });
 }
 
+export async function clearPublicChatSession(sessionId) {
+  return request(`/api/session/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE'
+  });
+}
+
 export async function streamPublicChatMessage(payload, onChunk, onMetadata, onStatus) {
   const response = await fetch('/api/chat/stream', {
     method: 'POST',

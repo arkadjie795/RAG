@@ -35,8 +35,9 @@
 
           <button
             type="button"
+            :disabled="isLoading"
             @click="clearChat"
-            class="text-xs px-3 py-2 text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-300 rounded-xl transition flex items-center space-x-1 cursor-pointer"
+            class="text-xs px-3 py-2 text-slate-600 hover:text-red-700 hover:bg-red-50 border border-slate-300 rounded-xl transition flex items-center space-x-1 cursor-pointer disabled:opacity-40"
             title="Bersihkan riwayat percakapan"
           >
             <Trash2 class="w-3.5 h-3.5" />
@@ -207,7 +208,15 @@ import {
   BookOpen,
   ExternalLink
 } from 'lucide-vue-next'
-import { sendPublicChatMessage, streamPublicChatMessage } from '../../lib/api'
+import {
+  clearPublicChatSession,
+  sendPublicChatMessage,
+  streamPublicChatMessage
+} from '../../lib/api'
+import {
+  getOrCreatePublicSessionId,
+  rotatePublicSessionId
+} from '../../lib/chatSession'
 
 const KECAMATAN_LIST = [
   'Bonang', 'Demak', 'Dempet', 'Gajah', 'Guntur', 'Karanganyar',
@@ -228,6 +237,7 @@ const messages = ref([])
 const inputQuery = ref('')
 const isLoading = ref(false)
 const loadingStatus = shallowRef(DEFAULT_LOADING_STATUS)
+const sessionId = shallowRef(getOrCreatePublicSessionId())
 const selectedKecamatan = ref('')
 const selectedTahun = ref('')
 
@@ -257,7 +267,7 @@ async function sendMessage() {
   try {
     const payload = {
       message: query,
-      session_id: 'public_web_session',
+      session_id: sessionId.value,
       daerah: selectedKecamatan.value || null,
       tahun: selectedTahun.value || null,
       top_k: 4
@@ -299,7 +309,15 @@ async function sendMessage() {
   }
 }
 
-function clearChat() {
+async function clearChat() {
+  if (isLoading.value) return
+  const previousSessionId = sessionId.value
   messages.value = []
+  sessionId.value = rotatePublicSessionId()
+  try {
+    await clearPublicChatSession(previousSessionId)
+  } catch (err) {
+    console.warn('Failed to clear remote chat session:', err)
+  }
 }
 </script>
