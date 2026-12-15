@@ -53,67 +53,124 @@ class RAGFeeder:
         match = re.search(r"\b(201[0-9]|202[0-9])\b", query)
         return match.group(1) if match else None
 
-    def _load_granular_table_preview(
+    def _build_table_candidates(
         self,
         json_path_str: Optional[str] = None,
         doc_id: Optional[str] = None,
-        table_id: Optional[str] = None,
-        max_rows: int = 35
-    ) -> Optional[str]:
+        table_id: Optional[str] = None
+    ) -> List[str]:
         """
-        Reads granular table JSON directly from disk or PostgreSQL statistical_tables,
-        and formats it into a readable Markdown table for the LLM.
-        """
-        data = None
+        Builds the ordered, de-duplicated list of `statistical_tables.table_id`
+        candidates for one table chunk (same priority as the original lookup):
 
-        # 1. Try reading from disk file if exists
+        1. the raw `table_id`;
+        2. `f"{doc_id}_{table_id}"` when both exist;
+        3. `f"{group1}_{group2}"` and `f"{group1}_table_{group2}"` derived from
+           the table JSON path (`database/tables/<pub>/table_<n>.json`).
+        """
+        candidates: List[str] = []
+        if table_id:
+            candidates.append(table_id)
+        if doc_id and table_id:
+            candidates.append(f"{doc_id}_{table_id}")
         if json_path_str:
-            table_path = Path(json_path_str)
-            if not table_path.is_absolute():
-                table_path = settings.PROJECT_ROOT / table_path
-            if table_path.exists():
-                try:
-                    with open(table_path, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                except Exception as e:
-                    logger.warning(f"Failed to read disk table JSON at {table_path}: {e}")
+            m = re.search(r"database[\\/]tables[\\/]([^\\/]+)[\\/](?:table_|tabel_)?([^\.]+)\.json", json_path_str)
+            if m:
+                candidates.append(f"{m.group(1)}_{m.group(2)}")
+                candidates.append(f"{m.group(1)}_table_{m.group(2)}")
 
-        # 2. Fallback to PostgreSQL statistical_tables (30,272 tables)
-        if not data and (table_id or doc_id or json_path_str):
-            try:
-                from config.database import get_db_cursor
-                candidates = []
-                if table_id:
-                    candidates.append(table_id)
-                if doc_id and table_id:
-                    candidates.append(f"{doc_id}_{table_id}")
-                if json_path_str:
-                    m = re.search(r"database[\\/]tables[\\/]([^\\/]+)[\\/](?:table_|tabel_)?([^\.]+)\.json", json_path_str)
-                    if m:
-                        candidates.append(f"{m.group(1)}_{m.group(2)}")
-                        candidates.append(f"{m.group(1)}_table_{m.group(2)}")
+        seen = set()
+        ordered: List[str] = []
+        for candidate in candidates:
+            if candidate not in seen:
+                seen.add(candidate)
+                ordered.append(candidate)
+        return ordered
 
-                with get_db_cursor() as cur:
-                    for cid in candidates:
-                        cur.execute("""
-                            SELECT kolom, records, satuan, sumber, table_title
-                            FROM statistical_tables
-                            WHERE table_id = %s
-                            LIMIT 1;
-                        """, (cid,))
-                        row = cur.fetchone()
-                        if row:
-                            data = {
-                                "kolom": row[0],
-                                "records": row[1],
-                                "satuan": row[2] or "N/A",
-                                "sumber": row[3] or "BPS Kabupaten Demak",
-                                "table_title": row[4]
-                            }
-                            break
-            except Exception as ex:
-                logger.warning(f"[RAGFeeder] PostgreSQL table lookup error: {ex}")
+    def _load_table_from_disk(self, json_path_str: Optional[str]) -> Optional[dict]:
+        """Loads a granular table JSON from disk (no DB); None when unavailable."""
+        if not json_path_str:
+            return None
 
+        table_path = Path(json_path_str)
+        if not table_path.is_absolute():
+            table_path = settings.PROJECT_ROOT / table_path
+        if not table_path.exists():
+            return None
+
+        try:
+            with open(table_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            logger.warning(f"Failed to read disk table JSON at {table_path}: {e}")
+            return None
+
+    def _load_table_previews_batch(
+        self,
+        items: List[dict],
+        max_rows: int = 35
+    ) -> Dict[str, dict]:
+        """
+        Resolves many table-preview candidates with one SQL statement.
+
+        Each item is `{"key": <unique str>, "candidates": [<table_id>, ...]}`
+        with candidates in priority order. Returns a dict keyed by `item["key"]`
+        holding the raw table dict (`kolom`, `records`, `satuan`, `sumber`,
+        `table_title`) for the first candidate that exists in
+        `statistical_tables`. Items with no matching candidate are omitted.
+
+        A DB failure logs a warning and yields `{}` so callers fall back to
+        `representasi_teks` instead of failing the chat.
+
+        `max_rows` is part of the shared interface; formatting (which applies
+        the row cap) stays in `_format_table_preview` so this method returns
+        raw table data only.
+        """
+        if not items:
+            return {}
+
+        candidate_ids: List[str] = []
+        seen = set()
+        for item in items:
+            for candidate in item.get("candidates") or []:
+                if candidate and candidate not in seen:
+                    seen.add(candidate)
+                    candidate_ids.append(candidate)
+        if not candidate_ids:
+            return {}
+
+        rows_by_id: Dict[str, dict] = {}
+        try:
+            ids = tuple(candidate_ids)
+            placeholders = ",".join(["%s"] * len(ids))
+            with get_db_cursor() as cur:
+                cur.execute(f"""
+                    SELECT table_id, kolom, records, satuan, sumber, table_title
+                    FROM statistical_tables
+                    WHERE table_id IN ({placeholders})
+                """, ids)
+                for row in cur.fetchall():
+                    rows_by_id[row[0]] = {
+                        "kolom": row[1],
+                        "records": row[2],
+                        "satuan": row[3] or "N/A",
+                        "sumber": row[4] or "BPS Kabupaten Demak",
+                        "table_title": row[5]
+                    }
+        except Exception as ex:
+            logger.warning(f"[RAGFeeder] PostgreSQL table batch lookup error: {ex}")
+            return {}
+
+        previews: Dict[str, dict] = {}
+        for item in items:
+            for candidate in item.get("candidates") or []:
+                if candidate in rows_by_id:
+                    previews[item.get("key")] = rows_by_id[candidate]
+                    break
+        return previews
+
+    def _format_table_preview(self, data: Optional[dict], max_rows: int = 35) -> Optional[str]:
+        """Formats a raw table dict into the compact Markdown preview for the LLM."""
         if not data:
             return None
 
@@ -140,6 +197,34 @@ class RAGFeeder:
             lines.append(f"... (dan {len(records) - max_rows} baris lainnya)")
 
         return "\n".join(lines)
+
+    def _load_granular_table_preview(
+        self,
+        json_path_str: Optional[str] = None,
+        doc_id: Optional[str] = None,
+        table_id: Optional[str] = None,
+        max_rows: int = 35
+    ) -> Optional[str]:
+        """
+        Reads granular table JSON directly from disk or PostgreSQL statistical_tables,
+        and formats it into a readable Markdown table for the LLM.
+
+        Kept as the single-chunk entry point; it reuses the disk loader, the
+        batched DB lookup and the shared Markdown formatter.
+        """
+        data = self._load_table_from_disk(json_path_str)
+
+        # Fallback to PostgreSQL statistical_tables (30,272 tables).
+        if not data and (table_id or doc_id or json_path_str):
+            candidates = self._build_table_candidates(json_path_str, doc_id, table_id)
+            if candidates:
+                previews = self._load_table_previews_batch(
+                    [{"key": "preview", "candidates": candidates}],
+                    max_rows=max_rows
+                )
+                data = previews.get("preview")
+
+        return self._format_table_preview(data, max_rows)
 
     def _resolve_publication_links(
         self,
@@ -299,6 +384,9 @@ class RAGFeeder:
         # Satu koneksi, maksimal dua statement (IN by id + IN by title) — tanpa N+1.
         link_map = self._resolve_publication_links(doc_ids, doc_titles)
 
+        # Filter by score first (unchanged rules), so previews are only loaded
+        # for chunks that actually reach the context.
+        kept_results = []
         for res in results:
             score = res.get("score")
             # In PostgreSQL Hybrid Retrieval, score is RRF (Reciprocal Rank Fusion, ~0.005 - 0.033).
@@ -309,20 +397,46 @@ class RAGFeeder:
             else:
                 if score is not None and score < threshold:
                     continue
+            kept_results.append(res)
 
+        # Table previews: disk first (cheap, local), then ONE batched DB query
+        # for the chunks whose JSON file is missing/unreadable.
+        max_table_rows = bot_config.MAX_TABLE_ROWS_IN_CONTEXT
+        previews_by_index: Dict[int, Optional[str]] = {}
+        batch_items: List[dict] = []
+        if bot_config.INCLUDE_FULL_TABLE_JSON:
+            for idx, res in enumerate(kept_results):
+                meta = res.get("metadata", {})
+                if "tabel" not in meta.get("tipe_konten", "teks"):
+                    continue
+
+                json_path_str = meta.get("file_json_tabel")
+                disk_data = self._load_table_from_disk(json_path_str)
+                if disk_data:
+                    previews_by_index[idx] = self._format_table_preview(disk_data, max_table_rows)
+                    continue
+
+                candidates = self._build_table_candidates(
+                    json_path_str,
+                    meta.get("dokumen_id") or res.get("doc_id"),
+                    meta.get("tabel_id") or res.get("table_id")
+                )
+                if candidates:
+                    batch_items.append({"key": str(idx), "candidates": candidates})
+
+        if batch_items:
+            for key, data in self._load_table_previews_batch(
+                batch_items, max_rows=max_table_rows
+            ).items():
+                previews_by_index[int(key)] = self._format_table_preview(data, max_table_rows)
+
+        for idx, res in enumerate(kept_results):
+            score = res.get("score")
             meta = res.get("metadata", {})
             tipe_konten = meta.get("tipe_konten", "teks")
             table_json_path = meta.get("file_json_tabel")
-            
-            full_content = None
-            if bot_config.INCLUDE_FULL_TABLE_JSON and "tabel" in tipe_konten:
-                full_content = self._load_granular_table_preview(
-                    json_path_str=table_json_path,
-                    doc_id=meta.get("dokumen_id") or res.get("doc_id"),
-                    table_id=meta.get("tabel_id") or res.get("table_id"),
-                    max_rows=bot_config.MAX_TABLE_ROWS_IN_CONTEXT
-                )
 
+            full_content = previews_by_index.get(idx)
             if not full_content:
                 full_content = res.get("representasi_teks", "")
 

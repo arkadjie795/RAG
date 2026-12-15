@@ -3,6 +3,7 @@
 These tests are DB-free and LLM-free: retrieval and embedding are replaced
 with in-memory fakes so `RAGFeeder.feed_context()` can run offline.
 """
+import json
 import re
 
 import pytest
@@ -248,6 +249,150 @@ def test_resolve_publication_links_skips_unneeded_queries(monkeypatch):
     assert empty.cursor.executed == []
 
 
+def test_load_table_previews_batch_single_query(monkeypatch):
+    feeder = make_feeder_with_fake_search([])
+    # The DB only knows the 2nd candidate, so it must win for that item.
+    fake_db = make_fake_db(batches=[
+        [("doc_table_2", ["col"], [{"col": 1}], "N/A", "BPS", "T")],
+    ])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    out = feeder._load_table_previews_batch(
+        [{"key": "k1", "candidates": ["doc_table_1", "doc_table_2"]}],
+        max_rows=35,
+    )
+
+    assert out["k1"]["table_title"] == "T"
+    calls = fake_db.cursor.executed
+    # One SQL statement for the whole batch, not one per candidate.
+    assert len(calls) == 1
+    sql, params = calls[0]
+    assert "FROM statistical_tables" in sql
+    assert "table_id IN" in sql
+    assert tuple(params) == ("doc_table_1", "doc_table_2")
+
+
+def test_load_table_previews_batch_keeps_candidate_priority(monkeypatch):
+    feeder = make_feeder_with_fake_search([])
+    # Rows arrive out of candidate order on purpose: priority must come from the
+    # item's candidate list, not from the DB row order.
+    fake_db = make_fake_db(batches=[[
+        ("doc_table_2", ["col"], [{"col": 2}], None, None, "Second"),
+        ("doc_table_1", ["col"], [{"col": 1}], None, None, "First"),
+        ("doc_table_3", ["col"], [{"col": 3}], None, None, "Third"),
+    ]])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    out = feeder._load_table_previews_batch([
+        {"key": "k1", "candidates": ["doc_table_1", "doc_table_2"]},
+        {"key": "k2", "candidates": ["doc_missing", "doc_table_3"]},
+    ], max_rows=35)
+
+    # k1's first candidate exists and wins; k2's first is absent so the next wins.
+    assert out["k1"]["table_title"] == "First"
+    assert out["k2"]["table_title"] == "Third"
+    executed = fake_db.cursor.executed
+    assert len(executed) == 1
+    assert tuple(executed[0][1]) == (
+        "doc_table_1",
+        "doc_table_2",
+        "doc_missing",
+        "doc_table_3",
+    )
+
+
+def test_load_table_previews_batch_db_error_returns_empty(monkeypatch):
+    feeder = make_feeder_with_fake_search([])
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", _boom)
+
+    messages = []
+    handler_id = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        out = feeder._load_table_previews_batch(
+            [{"key": "k1", "candidates": ["doc_table_1"]}], max_rows=35
+        )
+    finally:
+        logger.remove(handler_id)
+
+    assert out == {}
+    assert any(
+        m.startswith("[RAGFeeder] PostgreSQL table batch lookup error:") for m in messages
+    )
+
+
+def test_feed_context_falls_back_to_representasi_teks_when_table_batch_fails(monkeypatch):
+    feeder = make_feeder_with_fake_search([fake_table_result()])
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", _boom)
+
+    messages = []
+    handler_id = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+    try:
+        out = feeder.feed_context("berapa penduduk demak 2024", tahun="2024")
+    finally:
+        logger.remove(handler_id)
+
+    # A failing preview lookup must not fail the chat: the chunk survives with
+    # its representasi_teks as the full content.
+    assert out["total_retrieved"] == 1
+    assert out["chunks"][0]["konten_lengkap"] == out["chunks"][0]["representasi_teks"]
+    assert any(
+        m.startswith("[RAGFeeder] PostgreSQL table batch lookup error:") for m in messages
+    )
+
+
+def test_feed_context_disk_table_json_skips_batch_db_lookup(monkeypatch, tmp_path):
+    table_json = tmp_path / "table_1.json"
+    table_json.write_text(
+        json.dumps({
+            "kolom": ["kecamatan", "jumlah"],
+            "records": [{"kecamatan": "Demak", "jumlah": 1200000}],
+            "satuan": "jiwa",
+            "sumber": "BPS Kabupaten Demak",
+            "table_title": "Jumlah Penduduk",
+        }),
+        encoding="utf-8",
+    )
+
+    feeder = make_feeder_with_fake_search([
+        fake_table_result(metadata={"file_json_tabel": str(table_json)})
+    ])
+    fake_db = make_fake_db()
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    out = feeder.feed_context("berapa penduduk demak 2024", tahun="2024")
+
+    preview_statements = [
+        sql for sql, _ in fake_db.cursor.executed if "statistical_tables" in sql
+    ]
+    assert preview_statements == []
+    assert "| kecamatan | jumlah |" in out["chunks"][0]["konten_lengkap"]
+
+
+def test_load_granular_table_preview_delegates_to_batch(monkeypatch):
+    feeder = make_feeder_with_fake_search([])
+    fake_db = make_fake_db(batches=[[
+        ("pub_001_tabel_1", ["kecamatan"], [{"kecamatan": "Demak"}], "jiwa", "BPS", "T"),
+    ]])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    preview = feeder._load_granular_table_preview(
+        json_path_str=None, doc_id="pub_001", table_id="tabel_1", max_rows=35
+    )
+
+    assert preview is not None
+    assert "| kecamatan |" in preview
+    assert "Satuan: jiwa" in preview
+    assert len(fake_db.cursor.executed) == 1
+
+
 def test_feed_context_citation_prefers_id_link_then_title_fallback(monkeypatch):
     feeder = make_feeder_with_fake_search([fake_table_result(), fake_text_result()])
     fake_db = make_fake_db(batches=[
@@ -256,8 +401,7 @@ def test_feed_context_citation_prefers_id_link_then_title_fallback(monkeypatch):
             ("Kabupaten Demak Dalam Angka 2024", "https://title-a"),
             ("Statistik Daerah Kabupaten Demak 2024", "https://title-b"),
         ],
-        # Table-preview candidates for the table chunk (no rows found).
-        [],
+        # Batched table-preview lookup for the table chunk (no rows found).
         [],
     ])
     monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
@@ -266,6 +410,14 @@ def test_feed_context_citation_prefers_id_link_then_title_fallback(monkeypatch):
 
     # First citation matched by id (id beats the same title), second only by title.
     assert [c["link_publikasi"] for c in out["citations"]] == ["https://id-a", "https://title-b"]
-    publication_statements = [sql for sql, _ in fake_db.cursor.executed if "FROM publications" in sql]
+    # Count by SQL text, not by statement position: preview batching changed
+    # how many statements follow the two publication lookups.
+    publication_statements = [
+        sql for sql, _ in fake_db.cursor.executed if "FROM publications" in sql
+    ]
     assert len(publication_statements) == 2
+    preview_statements = [
+        sql for sql, _ in fake_db.cursor.executed if "statistical_tables" in sql
+    ]
+    assert len(preview_statements) == 1
 
