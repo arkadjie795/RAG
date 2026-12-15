@@ -10,7 +10,8 @@ import {
   FileText,
   AlertCircle,
   BookOpen,
-  Eye
+  Eye,
+  Globe
 } from 'lucide-vue-next'
 
 const props = defineProps({
@@ -61,13 +62,14 @@ function formatBytes(bytes) {
             <th class="px-4 py-3.5">Rilis / Tahun</th>
             <th class="px-4 py-3.5">Jml Tabel</th>
             <th class="px-4 py-3.5">Status Berkas</th>
+            <th class="px-4 py-3.5">Link Situs Resmi</th>
             <th class="px-4 py-3.5 text-right">Aksi & Inspeksi</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
           <!-- Loading Row -->
           <tr v-if="isLoading" class="text-center">
-            <td colspan="7" class="py-14 text-slate-400">
+            <td colspan="8" class="py-14 text-slate-400">
               <RefreshCw class="w-6 h-6 animate-spin mx-auto mb-2 text-sky-600" />
               <span class="font-medium text-xs">Memuat katalog publikasi BPS dari PostgreSQL...</span>
             </td>
@@ -75,7 +77,7 @@ function formatBytes(bytes) {
 
           <!-- Empty Row -->
           <tr v-else-if="publications.length === 0" class="text-center">
-            <td colspan="7" class="py-14 text-slate-400">
+            <td colspan="8" class="py-14 text-slate-400">
               <template v-if="errorMessage">
                 <AlertCircle class="w-8 h-8 mx-auto mb-2 text-rose-400" />
                 <span class="font-bold text-xs text-rose-700 block">Koneksi ke Basis Data PostgreSQL Terputus</span>
@@ -162,6 +164,27 @@ function formatBytes(bytes) {
                   class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 border border-slate-200"
                 >
                   <span>Belum Diunduh</span>
+                </span>
+              </td>
+
+              <td class="px-4 py-3.5 whitespace-nowrap">
+                <a
+                  v-if="pub.link_publikasi"
+                  :href="pub.link_publikasi"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition"
+                  title="Buka halaman publikasi resmi di demakkab.bps.go.id"
+                >
+                  <Globe class="w-3 h-3" />
+                  <span>Buka Link</span>
+                </a>
+                <span
+                  v-else
+                  class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-400 border border-slate-200"
+                  title="Belum tersedia link publikasi resmi"
+                >
+                  <span class="text-opacity-60">-</span>
                 </span>
               </td>
 

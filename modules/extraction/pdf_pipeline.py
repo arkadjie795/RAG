@@ -21,7 +21,8 @@ class PDFExtractionPipeline:
         self, 
         pdf_path: Path, 
         metadata: Optional[Dict[str, Any]] = None,
-        pages: Optional[List[int]] = None
+        pages: Optional[List[int]] = None,
+        force_ocr_fallback: bool = False
     ) -> Dict[str, Any]:
         """
         Executes full extraction pipeline on a PDF file:
@@ -48,16 +49,37 @@ class PDFExtractionPipeline:
         # 2. Extract Text Blocks
         texts = self.text_extractor.extract_text_chunks_from_pdf(pdf_path, pages_to_extract=pages)
 
-        # 3. Fallback: If document has 0 digital tables and very few texts (scanned / vector-flattened), run OCR
-        if (len(tables) == 0 and len(texts) == 0) or (len(tables) == 0 and len(texts) < 10):
+        # 3. Fallback: If document has 0 digital tables and very few texts (scanned / vector-flattened),
+        # or if force_ocr_fallback is enabled for anomaly re-extraction on flattened or low-yield PDFs.
+        is_flattened = False
+        if force_ocr_fallback and len(tables) < 50:
+            try:
+                from modules.extraction.ocr_handler import BPSOCRHandler
+                is_flattened = BPSOCRHandler.is_document_flattened(pdf_path)
+            except Exception:
+                is_flattened = False
+
+        should_try_ocr = (
+            (len(tables) == 0 and len(texts) == 0)
+            or (len(tables) == 0 and len(texts) < 10)
+            or (force_ocr_fallback and (len(tables) <= 15 or is_flattened))
+        )
+        if should_try_ocr:
             logger.warning(
-                f"No digital tables found in [{pub_id}] ({pdf_path.name}) [tables={len(tables)}, texts={len(texts)}]. "
-                f"Falling back to RapidOCR engine..."
+                f"Low/zero digital tables in [{pub_id}] ({pdf_path.name}) [tables={len(tables)}, texts={len(texts)}, "
+                f"force_ocr={force_ocr_fallback}]. Running RapidOCR engine..."
             )
             try:
                 from modules.extraction.ocr_handler import BPSOCRHandler
                 ocr_handler = BPSOCRHandler()
-                tables, texts = ocr_handler.extract_tables_and_texts_from_pdf(pdf_path, pages_to_extract=pages)
+                ocr_tables, ocr_texts = ocr_handler.extract_tables_and_texts_from_pdf(pdf_path, pages_to_extract=pages)
+                if len(ocr_tables) > len(tables):
+                    logger.info(
+                        f"OCR yielded more verified tables for [{pub_id}]: {len(ocr_tables)} vs digital {len(tables)}. Using OCR tables."
+                    )
+                    tables = ocr_tables
+                if len(ocr_texts) > len(texts):
+                    texts = ocr_texts
             except Exception as ocr_err:
                 logger.error(f"OCR fallback extraction failed for {pdf_path.name}: {ocr_err}")
 

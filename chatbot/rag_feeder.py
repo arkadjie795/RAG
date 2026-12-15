@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 from loguru import logger
 
 from config.settings import settings
+from config.database import get_db_cursor
 from chatbot.config import bot_config
 from chatbot.prompt_templates import format_rag_context
 from modules.storage.vector_store import BPSVectorStore
@@ -218,6 +219,58 @@ class RAGFeeder:
                 n_results=top_k
             )
 
+        # Kumpulkan dokumen_sumber (judul) unik dan ambil link_publikasi dari tabel publications
+        # Prioritas: 1) exact match publication_id, 2) match by title (dokumen_sumber)
+        doc_ids: set = set()
+        doc_titles: set = set()
+        for res in results:
+            meta = res.get("metadata", {})
+            doc_id = meta.get("dokumen_id") or res.get("doc_id")
+            if doc_id:
+                doc_ids.add(doc_id)
+            doc_title = meta.get("dokumen_sumber")
+            if doc_title:
+                doc_titles.add(doc_title)
+
+        link_map: Dict[str, str] = {}
+        
+        # 1. Coba exact match by publication_id (doc_id)
+        if doc_ids:
+            try:
+                with get_db_cursor() as cur:
+                    placeholders = ",".join(["%s"] * len(doc_ids))
+                    cur.execute(f"""
+                        SELECT publication_id, link_publikasi
+                        FROM publications
+                        WHERE publication_id IN ({placeholders})
+                          AND link_publikasi IS NOT NULL
+                          AND link_publikasi <> ''
+                    """, list(doc_ids))
+                    for row in cur.fetchall():
+                        link_map[row[0]] = row[1]
+            except Exception as e:
+                logger.warning(f"[RAGFeeder] Gagal mengambil link_publikasi by ID: {e}")
+        
+        # 2. Fallback: match by title (dokumen_sumber) untuk yang belum ketemu
+        missing_titles = [t for t in doc_titles if t not in link_map.values()]
+        if missing_titles:
+            try:
+                with get_db_cursor() as cur:
+                    for title in missing_titles:
+                        cur.execute("""
+                            SELECT publication_id, link_publikasi
+                            FROM publications
+                            WHERE title = %s
+                              AND link_publikasi IS NOT NULL
+                              AND link_publikasi <> ''
+                            LIMIT 1
+                        """, (title,))
+                        row = cur.fetchone()
+                        if row:
+                            link_map[title] = row[1]
+            except Exception as e:
+                logger.warning(f"[RAGFeeder] Gagal mengambil link_publikasi by title: {e}")
+
         for res in results:
             score = res.get("score")
             # In PostgreSQL Hybrid Retrieval, score is RRF (Reciprocal Rank Fusion, ~0.005 - 0.033).
@@ -264,12 +317,22 @@ class RAGFeeder:
             cit_key = f"{meta.get('dokumen_sumber')}_{meta.get('halaman')}_{meta.get('judul_tabel')}"
             if cit_key not in seen_citations:
                 seen_citations.add(cit_key)
+                doc_id = meta.get("dokumen_id") or res.get("doc_id")
+                doc_title = meta.get("dokumen_sumber")
+                # Coba lookup link: prioritas doc_id, lalu title
+                link = ""
+                if doc_id and doc_id in link_map:
+                    link = link_map[doc_id]
+                elif doc_title and doc_title in link_map:
+                    link = link_map[doc_title]
                 citations.append({
                     "dokumen": meta.get("dokumen_sumber", "BPS"),
                     "tahun": meta.get("tahun", "-"),
                     "halaman": meta.get("halaman", "-"),
                     "judul_tabel": meta.get("judul_tabel", ""),
-                    "tipe": tipe_konten
+                    "tipe": tipe_konten,
+                    "doc_id": doc_id or "",
+                    "link_publikasi": link
                 })
 
         context_text = format_rag_context(enriched_blocks)

@@ -328,6 +328,8 @@ def get_publications_list(
                         p.download_status, 
                         p.extraction_status, 
                         p.pdf_url,
+                        p.link_publikasi,
+                        p.needs_review,
                         p.created_at,
                         ROW_NUMBER() OVER (
                             PARTITION BY LOWER(TRIM(p.title)), p.release_date 
@@ -375,6 +377,8 @@ def get_publications_list(
                     download_status, 
                     extraction_status, 
                     pdf_url,
+                    link_publikasi,
+                    needs_review,
                     created_at
                 FROM ranked_pubs
                 WHERE rn = 1
@@ -402,7 +406,9 @@ def get_publications_list(
                     "download_status": r[9] or "completed",
                     "extraction_status": r[10] or "completed",
                     "pdf_url": r[11] or "",
-                    "created_at": r[12].isoformat() if r[12] else None
+                    "link_publikasi": (r[11] or r[12] or ""),
+                    "needs_review": bool(r[13]) if r[13] is not None else False,
+                    "created_at": r[14].isoformat() if r[14] else None
                 })
 
             return {

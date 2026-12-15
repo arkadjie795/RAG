@@ -49,6 +49,17 @@ class PublicationRegistry:
                 CREATE INDEX IF NOT EXISTS idx_pub_status 
                 ON publications (download_status, extraction_status)
             """)
+            # Non-destructively add re-extraction audit columns if missing
+            existing_cols = {
+                row[1] for row in cursor.execute("PRAGMA table_info(publications)").fetchall()
+            }
+            for col_name, col_def in [
+                ("reextracted_at", "TEXT"),
+                ("extraction_version", "TEXT"),
+                ("needs_review", "INTEGER DEFAULT 0"),
+            ]:
+                if col_name not in existing_cols:
+                    cursor.execute(f"ALTER TABLE publications ADD COLUMN {col_name} {col_def}")
             conn.commit()
             logger.info(f"Initialized publication registry at {self.db_path}")
 
@@ -212,3 +223,26 @@ class PublicationRegistry:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM publications ORDER BY release_date DESC")
             return [dict(row) for row in cursor.fetchall()]
+
+    def mark_reextraction_metadata(
+        self,
+        publication_id: str,
+        extraction_version: str,
+        needs_review: bool = False,
+    ) -> None:
+        """Updates SQLite registry with re-extraction timestamp, parser version, and review flag."""
+        now = datetime.utcnow().isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE publications
+                SET reextracted_at = ?,
+                    extraction_version = ?,
+                    needs_review = ?,
+                    updated_at = ?
+                WHERE publication_id = ?
+                """,
+                (now, extraction_version, 1 if needs_review else 0, now, publication_id),
+            )
+            conn.commit()

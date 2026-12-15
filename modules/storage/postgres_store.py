@@ -42,20 +42,69 @@ class PostgresVectorStore:
         }
         return {k: v for k, v in payload.items() if v != ""}
 
-    def ensure_taxonomy_schema(self) -> None:
-        """Non-destructively ensures BPS Web API source_type and Menu/Submenu columns exist."""
-        ddl_statements = [
-            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'pdf_extraction';",
-            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS menu_name TEXT;",
-            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS submenu_name TEXT;",
-            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS subsubmenu_name TEXT;",
-            "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS api_hierarchy JSONB DEFAULT '{}'::jsonb;",
-            "CREATE INDEX IF NOT EXISTS idx_st_source_type ON statistical_tables (source_type);",
-            "CREATE INDEX IF NOT EXISTS idx_st_menu_name ON statistical_tables (menu_name);",
-            "CREATE INDEX IF NOT EXISTS idx_st_submenu_name ON statistical_tables (submenu_name);",
-        ]
+    def ensure_reextraction_schema(self) -> None:
+        """Non-destructively ensures audit columns for re-extraction exist on publications."""
         with get_db_connection() as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'publications';"
+                )
+                existing = {r[0] for r in cur.fetchall()}
+                needed = []
+                if "reextracted_at" not in existing:
+                    needed.append("ALTER TABLE publications ADD COLUMN IF NOT EXISTS reextracted_at TIMESTAMPTZ;")
+                if "extraction_version" not in existing:
+                    needed.append("ALTER TABLE publications ADD COLUMN IF NOT EXISTS extraction_version TEXT;")
+                if "needs_review" not in existing:
+                    needed.append("ALTER TABLE publications ADD COLUMN IF NOT EXISTS needs_review BOOLEAN DEFAULT FALSE;")
+                for stmt in needed:
+                    cur.execute(stmt)
+                if needed:
+                    conn.commit()
+
+    def mark_publication_reextracted(
+        self,
+        publication_id: str,
+        extraction_version: str,
+        needs_review: bool = False,
+    ) -> None:
+        """Records re-extraction timestamp, parser version, and review flag."""
+        self.ensure_reextraction_schema()
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE publications
+                    SET reextracted_at = NOW(),
+                        extraction_version = %s,
+                        needs_review = %s,
+                        updated_at = NOW()
+                    WHERE publication_id = %s;
+                    """,
+                    (extraction_version, needs_review, publication_id),
+                )
+                conn.commit()
+
+    def ensure_taxonomy_schema(self) -> None:
+        """Non-destructively ensures BPS Web API source_type and Menu/Submenu columns exist."""
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'statistical_tables';"
+                )
+                existing = {r[0] for r in cur.fetchall()}
+                if {"source_type", "menu_name", "submenu_name", "subsubmenu_name", "api_hierarchy"}.issubset(existing):
+                    return
+                ddl_statements = [
+                    "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'pdf_extraction';",
+                    "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS menu_name TEXT;",
+                    "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS submenu_name TEXT;",
+                    "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS subsubmenu_name TEXT;",
+                    "ALTER TABLE statistical_tables ADD COLUMN IF NOT EXISTS api_hierarchy JSONB DEFAULT '{}'::jsonb;",
+                    "CREATE INDEX IF NOT EXISTS idx_st_source_type ON statistical_tables (source_type);",
+                    "CREATE INDEX IF NOT EXISTS idx_st_menu_name ON statistical_tables (menu_name);",
+                    "CREATE INDEX IF NOT EXISTS idx_st_submenu_name ON statistical_tables (submenu_name);",
+                ]
                 for stmt in ddl_statements:
                     cur.execute(stmt)
                 conn.commit()

@@ -113,13 +113,37 @@
                   class="bg-white border border-slate-200 p-2.5 rounded-lg text-xs hover:border-sky-300 transition"
                 >
                   <p class="font-bold text-sky-800">
-                    {{ cit.dokumen_sumber || cit.dokumen || 'Publikasi BPS Kabupaten Demak' }}
+                    <a
+                      v-if="cit.link_publikasi"
+                      :href="cit.link_publikasi"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="hover:underline hover:text-sky-700 transition flex items-center space-x-1"
+                      title="Buka halaman publikasi resmi di demakkab.bps.go.id"
+                    >
+                      <span>{{ cit.dokumen_sumber || cit.dokumen || 'Publikasi BPS Kabupaten Demak' }}</span>
+                      <ExternalLink class="w-3 h-3 text-sky-500" />
+                    </a>
+                    <span v-else>
+                      {{ cit.dokumen_sumber || cit.dokumen || 'Publikasi BPS Kabupaten Demak' }}
+                    </span>
                     <span v-if="cit.tahun" class="font-normal text-slate-500">({{ cit.tahun }})</span>
                   </p>
                   <div class="flex items-center space-x-3 text-[11px] text-slate-500 mt-1">
                     <span v-if="cit.halaman">Hal: <strong>{{ cit.halaman }}</strong></span>
                     <span v-if="cit.judul_tabel" class="truncate">Tabel: <strong>{{ cit.judul_tabel }}</strong></span>
                   </div>
+                  <a
+                    v-if="cit.link_publikasi"
+                    :href="cit.link_publikasi"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center space-x-1 mt-2 text-[11px] font-bold text-sky-600 hover:text-sky-800 hover:underline transition"
+                    title="Buka halaman publikasi resmi di demakkab.bps.go.id"
+                  >
+                    <ExternalLink class="w-3 h-3" />
+                    <span>Buka di Situs Resmi BPS</span>
+                  </a>
                 </div>
               </div>
             </div>
@@ -180,7 +204,8 @@ import {
   MessageSquareText,
   Send,
   Trash2,
-  BookOpen
+  BookOpen,
+  ExternalLink
 } from 'lucide-vue-next'
 import { sendPublicChatMessage, streamPublicChatMessage } from '../../lib/api'
 

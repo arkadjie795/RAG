@@ -86,7 +86,9 @@ class BPSPipelineOrchestrator:
         pdf_path: Path,
         metadata: Optional[Dict[str, Any]] = None,
         pages: Optional[List[int]] = None,
-        progress_callback: Optional[Any] = None
+        progress_callback: Optional[Any] = None,
+        force_ocr_fallback: bool = False,
+        preserve_on_empty: bool = False
     ) -> Dict[str, Any]:
         """
         Executes ETL flow for a single PDF document:
@@ -127,7 +129,12 @@ class BPSPipelineOrchestrator:
                 pass
 
         # Step 1: Extraction (Tables & Narrative Texts)
-        extracted_doc = self.extractor.process_pdf(pdf_path, metadata=meta, pages=pages)
+        extracted_doc = self.extractor.process_pdf(
+            pdf_path,
+            metadata=meta,
+            pages=pages,
+            force_ocr_fallback=force_ocr_fallback,
+        )
 
         if progress_callback:
             try:
@@ -140,8 +147,9 @@ class BPSPipelineOrchestrator:
 
         if not rag_chunks:
             logger.warning(f"No usable tables or narrative chunks extracted from {pdf_path.name}")
-            self.registry.mark_extraction_completed(publication_id=pub_id, tables_count=0, chunks_count=0)
-            return {"status": "EMPTY", "chunks_count": 0, "dokumen_id": pub_id}
+            if not preserve_on_empty:
+                self.registry.mark_extraction_completed(publication_id=pub_id, tables_count=0, chunks_count=0)
+            return {"status": "EMPTY", "total_tables": 0, "chunks_count": 0, "dokumen_id": pub_id}
 
         # Step 3: Vectorization (Embedding generation)
         embedded_chunks = self.embedder.embed_rag_chunks(rag_chunks)
@@ -215,6 +223,9 @@ class BPSPipelineOrchestrator:
         try:
             import json
             from config.database import get_db_connection
+            # Ensure schema columns BEFORE opening transaction that locks statistical_tables (prevents self-deadlock)
+            if hasattr(self, "pg_store") and hasattr(self.pg_store, "ensure_taxonomy_schema"):
+                self.pg_store.ensure_taxonomy_schema()
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
                     # Clean up old/stale tables and vector chunks for this document to ensure 100% clean data
@@ -270,8 +281,6 @@ class BPSPipelineOrchestrator:
                         if isinstance(item, list):
                             return [clean_json_obj(x) for x in item]
                         return item
-
-                    self.pg_store.ensure_taxonomy_schema()
 
                     # 2. Upsert each statistical table
                     for tbl in extracted_doc.get("tabel_list", []):
