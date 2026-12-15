@@ -141,6 +141,63 @@ class RAGFeeder:
 
         return "\n".join(lines)
 
+    def _resolve_publication_links(
+        self,
+        doc_ids: set[str],
+        doc_titles: set[str]
+    ) -> Dict[str, str]:
+        """
+        Resolves `publications.link_publikasi` for the retrieved documents using
+        at most two SQL statements on a single connection:
+
+        1. one `publication_id IN (...)` query, keyed by publication_id;
+        2. one `title IN (...)` query, keyed by the exact publication title.
+
+        Callers prefer the id entry and fall back to the title entry. The id
+        query only runs when doc ids exist, and the title query only runs when
+        some titles are still unmatched, so no query is ever issued per title.
+        """
+        link_map: Dict[str, str] = {}
+        if not doc_ids and not doc_titles:
+            return link_map
+
+        try:
+            with get_db_cursor() as cur:
+                # 1. Exact match by publication_id (doc_id).
+                if doc_ids:
+                    ids = tuple(doc_ids)
+                    placeholders = ",".join(["%s"] * len(ids))
+                    cur.execute(f"""
+                        SELECT publication_id, link_publikasi
+                        FROM publications
+                        WHERE publication_id IN ({placeholders})
+                          AND link_publikasi IS NOT NULL
+                          AND link_publikasi <> ''
+                    """, ids)
+                    for row in cur.fetchall():
+                        link_map[row[0]] = row[1]
+
+                # 2. Fallback: match by title (dokumen_sumber) for titles not yet matched.
+                missing_titles = [t for t in doc_titles if t not in link_map]
+                if missing_titles:
+                    titles = tuple(missing_titles)
+                    placeholders = ",".join(["%s"] * len(titles))
+                    cur.execute(f"""
+                        SELECT title, link_publikasi
+                        FROM publications
+                        WHERE title IN ({placeholders})
+                          AND link_publikasi IS NOT NULL
+                          AND link_publikasi <> ''
+                        ORDER BY title, publication_id
+                    """, titles)
+                    # Keep the first publication per title (deterministic LIMIT 1).
+                    for row in cur.fetchall():
+                        link_map.setdefault(row[0], row[1])
+        except Exception as e:
+            logger.warning(f"[RAGFeeder] Gagal mengambil link_publikasi: {e}")
+
+        return link_map
+
     def feed_context(
         self,
         query: str,
@@ -239,44 +296,8 @@ class RAGFeeder:
             if doc_title:
                 doc_titles.add(doc_title)
 
-        link_map: Dict[str, str] = {}
-        
-        # 1. Coba exact match by publication_id (doc_id)
-        if doc_ids:
-            try:
-                with get_db_cursor() as cur:
-                    placeholders = ",".join(["%s"] * len(doc_ids))
-                    cur.execute(f"""
-                        SELECT publication_id, link_publikasi
-                        FROM publications
-                        WHERE publication_id IN ({placeholders})
-                          AND link_publikasi IS NOT NULL
-                          AND link_publikasi <> ''
-                    """, list(doc_ids))
-                    for row in cur.fetchall():
-                        link_map[row[0]] = row[1]
-            except Exception as e:
-                logger.warning(f"[RAGFeeder] Gagal mengambil link_publikasi by ID: {e}")
-        
-        # 2. Fallback: match by title (dokumen_sumber) untuk yang belum ketemu
-        missing_titles = [t for t in doc_titles if t not in link_map.values()]
-        if missing_titles:
-            try:
-                with get_db_cursor() as cur:
-                    for title in missing_titles:
-                        cur.execute("""
-                            SELECT publication_id, link_publikasi
-                            FROM publications
-                            WHERE title = %s
-                              AND link_publikasi IS NOT NULL
-                              AND link_publikasi <> ''
-                            LIMIT 1
-                        """, (title,))
-                        row = cur.fetchone()
-                        if row:
-                            link_map[title] = row[1]
-            except Exception as e:
-                logger.warning(f"[RAGFeeder] Gagal mengambil link_publikasi by title: {e}")
+        # Satu koneksi, maksimal dua statement (IN by id + IN by title) — tanpa N+1.
+        link_map = self._resolve_publication_links(doc_ids, doc_titles)
 
         for res in results:
             score = res.get("score")

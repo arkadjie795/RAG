@@ -49,14 +49,24 @@ class DummyVectorStore:
 
 
 class FakeDBCursor:
-    """Minimal cursor: records statements, serves queued rows."""
+    """Minimal cursor: records statements, serves queued rows.
 
-    def __init__(self, rows=None):
+    `rows` is a single result set shared by every statement. Pass `batches`
+    instead to serve one result set per `execute()` call (needed when code
+    runs several statements on one cursor); once the batches run out further
+    statements see an empty result set.
+    """
+
+    def __init__(self, rows=None, batches=None):
         self.rows = list(rows or [])
+        self._batches = list(batches or [])
+        self._batched = batches is not None
         self.executed = []
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
+        if self._batched:
+            self.rows = list(self._batches.pop(0)) if self._batches else []
 
     def fetchone(self):
         return self.rows.pop(0) if self.rows else None
@@ -72,12 +82,12 @@ class FakeDBCursor:
         return False
 
 
-def make_fake_db(rows=None):
+def make_fake_db(rows=None, batches=None):
     """Return a drop-in replacement for config.database.get_db_cursor.
 
     The returned callable exposes `.cursor` so tests can inspect executed SQL.
     """
-    cursor = FakeDBCursor(rows)
+    cursor = FakeDBCursor(rows, batches=batches)
 
     def _get_db_cursor(*args, **kwargs):
         return cursor
@@ -196,3 +206,66 @@ def test_feed_context_logs_single_timings_line(fake_db):
         r"\[RAGFeeder\] timings total=[0-9.]+ms search=[0-9.]+ms enrich=[0-9.]+ms chunks=2",
         timings_lines[0],
     )
+
+
+def test_resolve_publication_links_batches_queries(monkeypatch):
+    feeder = make_feeder_with_fake_search([])
+    fake_db = make_fake_db(batches=[
+        [("pub_001", "https://a")],
+        [("Kabupaten Demak Dalam Angka 2024", "https://b")],
+    ])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    links = feeder._resolve_publication_links({"pub_001"}, {"Kabupaten Demak Dalam Angka 2024"})
+
+    assert links["pub_001"] == "https://a"
+    assert links["Kabupaten Demak Dalam Angka 2024"] == "https://b"
+    executed = fake_db.cursor.executed
+    # Exactly one IN-by-id statement and one IN-by-title statement: no per-title loop.
+    assert len(executed) == 2
+    assert "publication_id IN" in executed[0][0]
+    assert "title IN" in executed[1][0]
+    assert tuple(executed[0][1]) == ("pub_001",)
+    assert tuple(executed[1][1]) == ("Kabupaten Demak Dalam Angka 2024",)
+
+
+def test_resolve_publication_links_skips_unneeded_queries(monkeypatch):
+    feeder = make_feeder_with_fake_search([])
+
+    ids_only = make_fake_db(batches=[[("pub_001", "https://a")]])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", ids_only)
+    assert feeder._resolve_publication_links({"pub_001"}, set()) == {"pub_001": "https://a"}
+    assert len(ids_only.cursor.executed) == 1
+
+    titles_only = make_fake_db(batches=[[("Judul B", "https://b")]])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", titles_only)
+    assert feeder._resolve_publication_links(set(), {"Judul B"}) == {"Judul B": "https://b"}
+    assert len(titles_only.cursor.executed) == 1
+
+    empty = make_fake_db()
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", empty)
+    assert feeder._resolve_publication_links(set(), set()) == {}
+    assert empty.cursor.executed == []
+
+
+def test_feed_context_citation_prefers_id_link_then_title_fallback(monkeypatch):
+    feeder = make_feeder_with_fake_search([fake_table_result(), fake_text_result()])
+    fake_db = make_fake_db(batches=[
+        [("pub_001", "https://id-a")],
+        [
+            ("Kabupaten Demak Dalam Angka 2024", "https://title-a"),
+            ("Statistik Daerah Kabupaten Demak 2024", "https://title-b"),
+        ],
+        # Table-preview candidates for the table chunk (no rows found).
+        [],
+        [],
+    ])
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    out = feeder.feed_context("berapa penduduk demak 2024", tahun="2024")
+
+    # First citation matched by id (id beats the same title), second only by title.
+    assert [c["link_publikasi"] for c in out["citations"]] == ["https://id-a", "https://title-b"]
+    publication_statements = [sql for sql, _ in fake_db.cursor.executed if "FROM publications" in sql]
+    assert len(publication_statements) == 2
+
