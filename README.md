@@ -66,6 +66,11 @@ docker compose up -d --build
   - Menambahkan metode idempoten `ensure_vector_search_indexes()` pada [`modules/storage/postgres_store.py`](modules/storage/postgres_store.py) serta skrip operator [`scripts/ensure_vector_indexes.py`](scripts/ensure_vector_indexes.py) untuk memastikan indeks HNSW dan GIN pada `vector_chunks`.
   - Mengirim event SSE `status` lebih awal sebelum retrieval dan menyertakan `timings` aditif pada `metadata`/`done` di [`chatbot/bot.py`](chatbot/bot.py), meneruskannya melalui `streamPublicChatMessage` di [`frontend/src/lib/api.js`](frontend/src/lib/api.js), serta menampilkannya secara reaktif di [`frontend/src/views/public/PublicChatView.vue`](frontend/src/views/public/PublicChatView.vue).
   - Menambahkan unit test latensi bebas DB/LLM pada [`tests/test_chat_latency.py`](tests/test_chat_latency.py) (`21 passed`, total `29 passed` bersama regression tests) dan memverifikasi build frontend (`npm run build`).
+- **Perapihan Session Chat Publik & Persistensi Sitasi**:
+  - Membatasi query pemuatan riwayat `ChatSession._load_from_db()` di [`chatbot/memory.py`](chatbot/memory.py) dengan `ORDER BY created_at DESC, message_id DESC LIMIT %s` (`max_turns * 2`) sambil menjaga urutan kronologis pada `self.history`.
+  - Menyimpan `citations` asisten ke `session.add_assistant_message(..., citations=citations)` pada mode data `BPSChatbot.ask()` dan `stream_ask()` di [`chatbot/bot.py`](chatbot/bot.py).
+  - Mengganti `session_id` statis `'public_web_session'` dengan ID unik per browser pada [`frontend/src/lib/chatSession.js`](frontend/src/lib/chatSession.js) (aman di intranet HTTP tanpa `crypto.randomUUID`), menambahkan `clearPublicChatSession()` (`DELETE /api/session/{sessionId}`) di [`frontend/src/lib/api.js`](frontend/src/lib/api.js), serta menghubungkannya ke tombol **Reset** di [`frontend/src/views/public/PublicChatView.vue`](frontend/src/views/public/PublicChatView.vue).
+  - Menambahkan unit test Python [`tests/test_chat_session_hygiene.py`](tests/test_chat_session_hygiene.py) (`33 passed` total bersama regression tests) dan unit test JS [`frontend/tests/chatSession.test.js`](frontend/tests/chatSession.test.js) (`4 pass`).
 
 ### 2026-12-01
 - **Integrasi Penarikan Tabel Statis & Dinamis Web API BPS + View Terpisah & Cross-Check PDF**:
