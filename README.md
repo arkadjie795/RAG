@@ -58,6 +58,15 @@ docker compose up -d --build
 
 ## Changelog
 
+### 2026-12-15
+- **Optimasi Latensi Chat & Instrumentasi Pipeline RAG (`feat/chat-latency-optimization`)**:
+  - Menambahkan pengukuran durasi per tahap (`timings`: `search_ms`, `enrich_ms`, `total_ms`) dan logging `[RAGFeeder] timings ...` pada [`chatbot/rag_feeder.py`](chatbot/rag_feeder.py).
+  - Menghilangkan query N+1 pada pengayaan konteks RAG dengan batch lookup tautan publikasi (`_resolve_publication_links`, maks. 2 query `IN` per request) dan batch lookup pratinjau tabel statistik (`_load_table_previews_batch`, 1 query `IN` dengan prioritas kandidat terjaga) pada [`chatbot/rag_feeder.py`](chatbot/rag_feeder.py).
+  - Menjadikan parameter pencarian hybrid pgvector dapat dikonfigurasi melalui `HYBRID_EF_SEARCH` (default `300`) dan `HYBRID_CANDIDATE_LIMIT` (default `50`) pada [`chatbot/config.py`](chatbot/config.py) dan [`modules/retrieval/hybrid_search.py`](modules/retrieval/hybrid_search.py).
+  - Menambahkan metode idempoten `ensure_vector_search_indexes()` pada [`modules/storage/postgres_store.py`](modules/storage/postgres_store.py) serta skrip operator [`scripts/ensure_vector_indexes.py`](scripts/ensure_vector_indexes.py) untuk memastikan indeks HNSW dan GIN pada `vector_chunks`.
+  - Mengirim event SSE `status` lebih awal sebelum retrieval dan menyertakan `timings` aditif pada `metadata`/`done` di [`chatbot/bot.py`](chatbot/bot.py), meneruskannya melalui `streamPublicChatMessage` di [`frontend/src/lib/api.js`](frontend/src/lib/api.js), serta menampilkannya secara reaktif di [`frontend/src/views/public/PublicChatView.vue`](frontend/src/views/public/PublicChatView.vue).
+  - Menambahkan unit test latensi bebas DB/LLM pada [`tests/test_chat_latency.py`](tests/test_chat_latency.py) (`21 passed`, total `29 passed` bersama regression tests) dan memverifikasi build frontend (`npm run build`).
+
 ### 2026-12-01
 - **Integrasi Penarikan Tabel Statis & Dinamis Web API BPS + View Terpisah & Cross-Check PDF**:
   - Memperluas [`modules/ingestion/bps_api_client.py`](modules/ingestion/bps_api_client.py) dan menambahkan [`modules/ingestion/bps_table_parser.py`](modules/ingestion/bps_table_parser.py) untuk menarik **Tabel Statis** (`model/statictable`) dan **Tabel Dinamis** (`model/var`, `model/th`, `model/data` dengan batching maks. 3 tahun per request serta *429 Retry-After backoff*), sekaligus menyimpan hierarki lengkap **Menu (`subcat`) → Submenu (`subject`) → Subsubmenu (`subcsa`) → Judul Tabel → Isi Tabel**.
