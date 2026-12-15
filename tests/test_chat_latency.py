@@ -12,6 +12,7 @@ from loguru import logger
 from chatbot.config import ChatbotConfig, bot_config
 from chatbot.rag_feeder import RAGFeeder
 from modules.retrieval.hybrid_search import HybridRetriever
+from modules.storage.postgres_store import PostgresVectorStore
 
 
 class FakeHybridRetriever:
@@ -102,11 +103,15 @@ def make_fake_db(rows=None, batches=None):
 class FakeDBConnection:
     """Minimal psycopg2-style connection: context manager + fake cursor."""
 
-    def __init__(self, rows=None):
-        self.cursor_obj = FakeDBCursor(rows)
+    def __init__(self, rows=None, batches=None):
+        self.cursor_obj = FakeDBCursor(rows, batches=batches)
+        self.commit_calls = 0
 
     def cursor(self):
         return self.cursor_obj
+
+    def commit(self):
+        self.commit_calls += 1
 
     def __enter__(self):
         return self
@@ -115,12 +120,12 @@ class FakeDBConnection:
         return False
 
 
-def make_fake_connection(rows=None):
+def make_fake_connection(rows=None, batches=None):
     """Return a drop-in replacement for hybrid_search.get_db_connection.
 
     The returned callable exposes `.conn` so tests can inspect executed SQL.
     """
-    conn = FakeDBConnection(rows)
+    conn = FakeDBConnection(rows, batches=batches)
 
     def _get_db_connection(*args, **kwargs):
         return conn
@@ -521,4 +526,62 @@ def test_hybrid_retriever_floors_out_of_range_values(monkeypatch):
     assert statements[1].count("LIMIT 1") == 2
     assert "LIMIT 0" not in statements[1]
     assert "LIMIT -5" not in statements[1]
+
+
+def test_ensure_vector_search_indexes_emits_hnsw_and_gin(monkeypatch):
+    store = PostgresVectorStore.__new__(PostgresVectorStore)
+    fake_db = make_fake_connection(batches=[[("embedding",), ("tsv",)]])
+    monkeypatch.setattr("modules.storage.postgres_store.get_db_connection", fake_db)
+
+    stmts = store.ensure_vector_search_indexes()
+
+    assert len(stmts) == 2
+    joined = "\n".join(s.lower() for s in stmts)
+    assert "create index if not exists idx_vector_chunks_embedding_hnsw" in joined
+    assert "using hnsw (embedding vector_cosine_ops)" in joined
+    assert "create index if not exists idx_vector_chunks_tsv_gin" in joined
+    assert "using gin (tsv)" in joined
+    assert fake_db.conn.commit_calls == 1
+    assert executed_sql(fake_db)[1:] == stmts
+
+
+def test_ensure_vector_search_indexes_skips_missing_columns(monkeypatch):
+    store = PostgresVectorStore.__new__(PostgresVectorStore)
+
+    only_embedding = make_fake_connection(batches=[[("embedding",)]])
+    monkeypatch.setattr("modules.storage.postgres_store.get_db_connection", only_embedding)
+    stmts = store.ensure_vector_search_indexes()
+    assert len(stmts) == 1
+    assert "using hnsw" in stmts[0].lower()
+    assert only_embedding.conn.commit_calls == 1
+
+    no_cols = make_fake_connection(batches=[[]])
+    monkeypatch.setattr("modules.storage.postgres_store.get_db_connection", no_cols)
+    assert store.ensure_vector_search_indexes() == []
+    assert no_cols.conn.commit_calls == 0
+
+
+def test_ensure_vector_indexes_script_main_handles_success_and_error(monkeypatch, capsys):
+    def _fail_on_import(*args, **kwargs):
+        raise AssertionError("get_db_connection must not run on module import")
+
+    monkeypatch.setattr("modules.storage.postgres_store.get_db_connection", _fail_on_import)
+    import scripts.ensure_vector_indexes as script_mod
+
+    fake_db = make_fake_connection(batches=[[("embedding",), ("tsv",)]])
+    monkeypatch.setattr("modules.storage.postgres_store.get_db_connection", fake_db)
+    assert script_mod.main() == 0
+    captured = capsys.readouterr()
+    assert "idx_vector_chunks_embedding_hnsw" in captured.out
+    assert "idx_vector_chunks_tsv_gin" in captured.out
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("pg down")
+
+    monkeypatch.setattr("modules.storage.postgres_store.get_db_connection", _boom)
+    assert script_mod.main() == 1
+    captured_err = capsys.readouterr()
+    assert "pg down" in captured_err.err
+
+
 

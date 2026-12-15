@@ -109,6 +109,31 @@ class PostgresVectorStore:
                     cur.execute(stmt)
                 conn.commit()
 
+    def ensure_vector_search_indexes(self) -> List[str]:
+        """Non-destructively ensures HNSW and GIN search indexes exist on vector_chunks."""
+        statements: List[str] = []
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'vector_chunks';"
+                )
+                existing = {r[0] for r in cur.fetchall()}
+                if "embedding" in existing:
+                    statements.append(
+                        "CREATE INDEX IF NOT EXISTS idx_vector_chunks_embedding_hnsw "
+                        "ON vector_chunks USING hnsw (embedding vector_cosine_ops);"
+                    )
+                if "tsv" in existing:
+                    statements.append(
+                        "CREATE INDEX IF NOT EXISTS idx_vector_chunks_tsv_gin "
+                        "ON vector_chunks USING gin (tsv);"
+                    )
+                for stmt in statements:
+                    cur.execute(stmt)
+                if statements:
+                    conn.commit()
+        return statements
+
     def upsert_api_statistical_tables(
         self,
         parent_pub_id: str,
