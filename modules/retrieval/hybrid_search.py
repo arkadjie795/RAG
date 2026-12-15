@@ -9,16 +9,39 @@ from typing import List, Dict, Any, Optional
 from loguru import logger
 
 from config.database import get_db_connection
+from chatbot.config import bot_config
 from modules.vectorization.embedder import VectorEmbedder
 from modules.retrieval.entity_dictionary import DemakEntityExtractor
+
+
+def _positive_int(value: Any) -> int:
+    """Coerce a tuning knob to an int >= 1 so bad config cannot break the SQL."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        logger.warning(f"[HybridRetriever] Invalid tuning value {value!r}; using 1.")
+        return 1
+    return max(1, number)
 
 
 class HybridRetriever:
     """Orchestrates Hybrid Semantic and Lexical Retrieval with RRF."""
 
-    def __init__(self, embedder: Optional[VectorEmbedder] = None):
+    def __init__(
+        self,
+        embedder: Optional[VectorEmbedder] = None,
+        ef_search: Optional[int] = None,
+        candidate_limit: Optional[int] = None,
+    ):
         self.embedder = embedder or VectorEmbedder()
         self.entity_extractor = DemakEntityExtractor()
+        # None resolves to the operator-tunable config; explicit values win.
+        self.ef_search = _positive_int(
+            bot_config.HYBRID_EF_SEARCH if ef_search is None else ef_search
+        )
+        self.candidate_limit = _positive_int(
+            bot_config.HYBRID_CANDIDATE_LIMIT if candidate_limit is None else candidate_limit
+        )
 
     def search(
         self,
@@ -78,7 +101,7 @@ class HybridRetriever:
                 WHERE embedding IS NOT NULL
                   AND (%s::text IS NULL OR daerah ILIKE %s OR (NOT %s::boolean AND daerah ILIKE '%%Kabupaten Demak%%') OR representasi_teks ILIKE %s)
                   AND (%s::text IS NULL OR tahun = %s OR representasi_teks ILIKE %s)
-                LIMIT 50
+                LIMIT {self.candidate_limit}
             ),
             lexical_candidates AS (
                 SELECT 
@@ -90,7 +113,7 @@ class HybridRetriever:
                 WHERE tsv @@ to_tsquery('indonesian', %s)
                   AND (%s::text IS NULL OR daerah ILIKE %s OR (NOT %s::boolean AND daerah ILIKE '%%Kabupaten Demak%%') OR representasi_teks ILIKE %s)
                   AND (%s::text IS NULL OR tahun = %s OR representasi_teks ILIKE %s)
-                LIMIT 50
+                LIMIT {self.candidate_limit}
             )
             SELECT 
                 COALESCE(d.chunk_id, l.chunk_id) AS chunk_id,
@@ -122,7 +145,7 @@ class HybridRetriever:
         try:
             with get_db_connection() as conn:
                 with conn.cursor() as cur:
-                    cur.execute("SET LOCAL hnsw.ef_search = 300;")
+                    cur.execute(f"SET LOCAL hnsw.ef_search = {self.ef_search};")
                     cur.execute(sql, params)
                     rows = cur.fetchall()
                     for cid, rep_text, meta, score in rows:

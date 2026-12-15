@@ -9,7 +9,9 @@ import re
 import pytest
 from loguru import logger
 
+from chatbot.config import ChatbotConfig, bot_config
 from chatbot.rag_feeder import RAGFeeder
+from modules.retrieval.hybrid_search import HybridRetriever
 
 
 class FakeHybridRetriever:
@@ -95,6 +97,40 @@ def make_fake_db(rows=None, batches=None):
 
     _get_db_cursor.cursor = cursor
     return _get_db_cursor
+
+
+class FakeDBConnection:
+    """Minimal psycopg2-style connection: context manager + fake cursor."""
+
+    def __init__(self, rows=None):
+        self.cursor_obj = FakeDBCursor(rows)
+
+    def cursor(self):
+        return self.cursor_obj
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def make_fake_connection(rows=None):
+    """Return a drop-in replacement for hybrid_search.get_db_connection.
+
+    The returned callable exposes `.conn` so tests can inspect executed SQL.
+    """
+    conn = FakeDBConnection(rows)
+
+    def _get_db_connection(*args, **kwargs):
+        return conn
+
+    _get_db_connection.conn = conn
+    return _get_db_connection
+
+
+def executed_sql(fake_connection):
+    return [sql for sql, _ in fake_connection.conn.cursor_obj.executed]
 
 
 def fake_table_result(**overrides):
@@ -420,4 +456,69 @@ def test_feed_context_citation_prefers_id_link_then_title_fallback(monkeypatch):
         sql for sql, _ in fake_db.cursor.executed if "statistical_tables" in sql
     ]
     assert len(preview_statements) == 1
+
+
+def test_hybrid_retriever_uses_configured_ef_search_and_limits(monkeypatch):
+    fake_db = make_fake_connection()
+    monkeypatch.setattr(
+        "modules.retrieval.hybrid_search.get_db_connection", fake_db
+    )
+
+    retriever = HybridRetriever(embedder=DummyEmbedder(), ef_search=80, candidate_limit=20)
+    results = retriever.search("jumlah penduduk demak 2024", top_k=5)
+
+    assert results == []
+    statements = executed_sql(fake_db)
+    # SET LOCAL stays in the same cursor/transaction as the hybrid query.
+    assert statements[0] == "SET LOCAL hnsw.ef_search = 80;"
+    hybrid_sql = statements[1]
+    # Both CTEs (dense + lexical) use the configured candidate limit.
+    assert hybrid_sql.count("LIMIT 20") == 2
+    assert "LIMIT 50" not in hybrid_sql
+    # Final top_k limit is still parameterized.
+    assert "LIMIT %s" in hybrid_sql
+
+
+def test_hybrid_retriever_defaults_preserve_current_behavior(monkeypatch):
+    # Declared defaults must stay at today's tuned values.
+    assert ChatbotConfig.model_fields["HYBRID_EF_SEARCH"].default == 300
+    assert ChatbotConfig.model_fields["HYBRID_CANDIDATE_LIMIT"].default == 50
+
+    # Pin the runtime config too so a local .env override cannot skew the test.
+    monkeypatch.setattr(bot_config, "HYBRID_EF_SEARCH", 300, raising=False)
+    monkeypatch.setattr(bot_config, "HYBRID_CANDIDATE_LIMIT", 50, raising=False)
+
+    fake_db = make_fake_connection()
+    monkeypatch.setattr(
+        "modules.retrieval.hybrid_search.get_db_connection", fake_db
+    )
+
+    retriever = HybridRetriever(embedder=DummyEmbedder())
+    assert (retriever.ef_search, retriever.candidate_limit) == (300, 50)
+
+    retriever.search("jumlah penduduk demak 2024", top_k=5)
+
+    statements = executed_sql(fake_db)
+    assert statements[0] == "SET LOCAL hnsw.ef_search = 300;"
+    assert statements[1].count("LIMIT 50") == 2
+
+
+def test_hybrid_retriever_floors_out_of_range_values(monkeypatch):
+    fake_db = make_fake_connection()
+    monkeypatch.setattr(
+        "modules.retrieval.hybrid_search.get_db_connection", fake_db
+    )
+
+    retriever = HybridRetriever(embedder=DummyEmbedder(), ef_search=0, candidate_limit=-5)
+    assert retriever.ef_search == 1
+    assert retriever.candidate_limit == 1
+
+    retriever.search("jumlah penduduk demak 2024", top_k=5)
+
+    statements = executed_sql(fake_db)
+    # Never emit invalid SQL such as ef_search = 0 or LIMIT 0 / LIMIT -5.
+    assert statements[0] == "SET LOCAL hnsw.ef_search = 1;"
+    assert statements[1].count("LIMIT 1") == 2
+    assert "LIMIT 0" not in statements[1]
+    assert "LIMIT -5" not in statements[1]
 

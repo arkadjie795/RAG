@@ -36,6 +36,11 @@ class ChatbotConfig(BaseSettings):
     INCLUDE_FULL_TABLE_JSON: bool = True
     MAX_TABLE_ROWS_IN_CONTEXT: int = 35
     DEFAULT_REGION: Optional[str] = None
+
+    # Hybrid Retrieval Tuning (pgvector HNSW + FTS)
+    # Defaults preserve the pre-existing hardcoded behavior (300 / 50).
+    HYBRID_EF_SEARCH: int = 300
+    HYBRID_CANDIDATE_LIMIT: int = 50
     
     # Conversation Memory
     MAX_HISTORY_TURNS: int = 6  # Number of past QA pairs to retain
