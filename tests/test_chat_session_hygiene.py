@@ -1,6 +1,8 @@
 """Unit tests for chat session hygiene: bounded DB loading and citation persistence."""
 from datetime import datetime, timedelta
+import json
 
+from chatbot.bot import BPSChatbot
 from chatbot.memory import ChatSession
 
 
@@ -77,3 +79,68 @@ def test_chat_session_zero_max_turns_skips_db_load(monkeypatch):
 
     assert sess.history == []
     assert calls == 0
+
+
+def _make_stub_bot(citations):
+    class _StubFeeder:
+        def feed_context(self, **kwargs):
+            return {
+                "context_text": "Penduduk Demak 2024: 1.200.000",
+                "chunks": [],
+                "citations": citations,
+                "total_retrieved": len(citations),
+                "timings": {"search_ms": 1.0, "enrich_ms": 0.5, "total_ms": 1.5},
+            }
+
+    class _StubLLM:
+        provider = "fake"
+
+        def generate(self, prompt, system_prompt=None):
+            return "Jawaban data"
+
+        def stream_generate(self, prompt, system_prompt=None):
+            yield "Jawaban "
+            yield "stream"
+
+    return BPSChatbot(feeder=_StubFeeder(), llm_client=_StubLLM(), warmup_background=False)
+
+
+def test_ask_persists_citations_to_session(monkeypatch):
+    fake_conn = _FakeConn(rows=[])
+    monkeypatch.setattr(ChatSession, "_get_db_conn", lambda self: fake_conn)
+    expected_citations = [{"dokumen_sumber": "Demak Dalam Angka 2024", "tahun": "2024"}]
+    bot = _make_stub_bot(expected_citations)
+
+    result = bot.ask("berapa penduduk demak 2024", session_id="sess_ask")
+
+    assert result["citations"] == expected_citations
+    sess = bot.session_manager.get_or_create("sess_ask")
+    assert sess.history[-1]["role"] == "assistant"
+    assert sess.history[-1]["citations"] == expected_citations
+    insert_calls = [
+        params for sql, params in fake_conn.cursor_obj.executed
+        if "INSERT INTO chat_messages" in sql
+    ]
+    assert len(insert_calls) == 2
+    assert json.loads(insert_calls[-1][3]) == expected_citations
+
+
+def test_stream_ask_persists_citations_to_session(monkeypatch):
+    fake_conn = _FakeConn(rows=[])
+    monkeypatch.setattr(ChatSession, "_get_db_conn", lambda self: fake_conn)
+    expected_citations = [{"dokumen_sumber": "Demak Dalam Angka 2024", "halaman": "120"}]
+    bot = _make_stub_bot(expected_citations)
+
+    events = list(bot.stream_ask("berapa penduduk demak 2024", session_id="sess_stream"))
+
+    assert events[-1]["type"] == "done"
+    sess = bot.session_manager.get_or_create("sess_stream")
+    assert sess.history[-1]["role"] == "assistant"
+    assert sess.history[-1]["citations"] == expected_citations
+    insert_calls = [
+        params for sql, params in fake_conn.cursor_obj.executed
+        if "INSERT INTO chat_messages" in sql
+    ]
+    assert len(insert_calls) == 2
+    assert json.loads(insert_calls[-1][3]) == expected_citations
+

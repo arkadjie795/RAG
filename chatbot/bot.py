@@ -237,7 +237,7 @@ class BPSChatbot:
         )
 
         session.add_user_message(question)
-        session.add_assistant_message(answer)
+        session.add_assistant_message(answer, citations=citations)
 
         return {
             "answer": answer,
@@ -337,7 +337,7 @@ class BPSChatbot:
 
         full_answer = "".join(full_answer_parts).strip()
         session.add_user_message(question)
-        session.add_assistant_message(full_answer)
+        session.add_assistant_message(full_answer, citations=citations)
 
         done_event = {
             "type": "done",
