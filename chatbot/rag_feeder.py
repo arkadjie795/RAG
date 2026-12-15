@@ -5,6 +5,7 @@ granular statistical tables, and the AI Chatbot context window.
 """
 import json
 import re
+import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from loguru import logger
@@ -156,7 +157,9 @@ class RAGFeeder:
         """
         top_k = top_k or bot_config.TOP_K_CHUNKS
         threshold = score_threshold if score_threshold is not None else bot_config.SCORE_THRESHOLD
-        
+
+        t_start = time.perf_counter()
+
         detected_year = tahun or self._extract_year_from_query(query)
 
         enriched_blocks = []
@@ -200,6 +203,7 @@ class RAGFeeder:
 
         # Step 1: Hybrid Retrieval (PostgreSQL) or Dense Vector Search
         results = []
+        t_search_start = time.perf_counter()
         if self.hybrid_retriever is not None:
             results = self.hybrid_retriever.search(
                 query=query,
@@ -218,6 +222,9 @@ class RAGFeeder:
                 kategori=kategori,
                 n_results=top_k
             )
+
+        search_ms = (time.perf_counter() - t_search_start) * 1000.0
+        t_enrich_start = time.perf_counter()
 
         # Kumpulkan dokumen_sumber (judul) unik dan ambil link_publikasi dari tabel publications
         # Prioritas: 1) exact match publication_id, 2) match by title (dokumen_sumber)
@@ -336,11 +343,21 @@ class RAGFeeder:
                 })
 
         context_text = format_rag_context(enriched_blocks)
-        logger.info(f"[RAGFeeder] Feeding {len(enriched_blocks)} chunks to AI Chatbot for query: '{query}'")
+        enrich_ms = (time.perf_counter() - t_enrich_start) * 1000.0
+        total_ms = (time.perf_counter() - t_start) * 1000.0
+        logger.info(
+            f"[RAGFeeder] timings total={total_ms:.1f}ms search={search_ms:.1f}ms "
+            f"enrich={enrich_ms:.1f}ms chunks={len(enriched_blocks)}"
+        )
 
         return {
             "context_text": context_text,
             "chunks": enriched_blocks,
             "citations": citations,
-            "total_retrieved": len(enriched_blocks)
+            "total_retrieved": len(enriched_blocks),
+            "timings": {
+                "search_ms": round(search_ms, 2),
+                "enrich_ms": round(enrich_ms, 2),
+                "total_ms": round(total_ms, 2),
+            },
         }
