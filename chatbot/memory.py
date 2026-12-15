@@ -38,6 +38,10 @@ class ChatSession:
 
     def _load_from_db(self) -> None:
         """Loads recent message history from PostgreSQL if available."""
+        max_messages = self.max_turns * 2
+        if max_messages <= 0:
+            return
+
         conn = self._get_db_conn()
         if not conn:
             return
@@ -49,12 +53,13 @@ class ChatSession:
                     SELECT role, content, citations, created_at 
                     FROM chat_messages 
                     WHERE session_id = %s 
-                    ORDER BY created_at ASC;
+                    ORDER BY created_at DESC, message_id DESC
+                    LIMIT %s;
                     """,
-                    (self.session_id,)
+                    (self.session_id, max_messages)
                 )
                 rows = cur.fetchall()
-                for role, content, citations, created_at in rows:
+                for role, content, citations, created_at in reversed(rows):
                     self.history.append({
                         "role": role,
                         "content": content,
@@ -124,6 +129,9 @@ class ChatSession:
     def _truncate(self) -> None:
         """Keeps the in-memory history within max_turns * 2 messages."""
         max_messages = self.max_turns * 2
+        if max_messages <= 0:
+            self.history.clear()
+            return
         if len(self.history) > max_messages:
             self.history = self.history[-max_messages:]
 
