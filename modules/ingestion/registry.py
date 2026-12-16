@@ -209,6 +209,14 @@ class PublicationRegistry:
 
         return items
 
+    def get_record_by_id(self, publication_id: str) -> Optional[Dict[str, Any]]:
+        """Finds publication record by publication_id."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM publications WHERE publication_id = ?", (publication_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_record_by_path(self, file_path: str) -> Optional[Dict[str, Any]]:
         """Finds publication record by local_file_path."""
         with self._get_connection() as conn:

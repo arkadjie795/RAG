@@ -5,7 +5,7 @@ Executes crawler tasks non-blockingly and exposes real-time state telemetry.
 import threading
 import time
 from typing import Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Header
+from fastapi import APIRouter, HTTPException, BackgroundTasks, Header, Depends, Query, Body
 from pydantic import BaseModel
 from loguru import logger
 
@@ -34,6 +34,10 @@ class ScraperRunRequest(BaseModel):
     mode: str = "statis"  # statis, all, or pdf
     max_pages: Optional[int] = 2
     pdf_path: Optional[str] = None
+
+
+class ResyncPublicationRequest(BaseModel):
+    force_download: Optional[bool] = None
 
 
 class IngestionJobState:
@@ -122,6 +126,90 @@ class IngestionJobState:
 job_manager = IngestionJobState()
 
 
+def _make_progress_callback():
+    def _on_progress(
+        phase: Optional[str] = None,
+        progress: Optional[int] = None,
+        processed: int = 0,
+        total: int = 0,
+        log_msg: Optional[str] = None
+    ):
+        if job_manager.cancel_requested:
+            raise InterruptedError("Dibatalkan oleh pengguna")
+        if phase is not None and progress is not None:
+            job_manager.update(phase, progress, processed=processed, total=total)
+        if log_msg:
+            job_manager.log(log_msg)
+
+    return _on_progress
+
+
+def _publication_exists(publication_id: str) -> bool:
+    """Checks whether publication_id exists in PostgreSQL `publications` or SQLite registry fallback."""
+    pub_id = (publication_id or "").strip()
+    if not pub_id:
+        return False
+
+    from config.settings import settings
+    if getattr(settings, "DB_CONNECTION", "").lower() in ("pgsql", "postgres", "postgresql"):
+        try:
+            from config.database import get_db_cursor
+            with get_db_cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM publications WHERE publication_id = %s LIMIT 1;",
+                    (pub_id,),
+                )
+                if cur.fetchone() is not None:
+                    return True
+        except Exception as exc:
+            logger.warning(f"[IngestionRouter] PostgreSQL lookup failed for [{pub_id}]: {exc}")
+
+    try:
+        from modules.ingestion.registry import PublicationRegistry
+        return PublicationRegistry().get_record_by_id(pub_id) is not None
+    except Exception as exc:
+        logger.warning(f"[IngestionRouter] SQLite registry lookup failed for [{pub_id}]: {exc}")
+        return False
+
+
+def _run_resync_task(publication_id: str, force_download: bool):
+    """Background task executing targeted 1-publication re-sync and re-embed."""
+    try:
+        job_manager.update(
+            f"1. Memulai targeted re-sync untuk '{publication_id}'...",
+            10,
+            processed=0,
+            total=1,
+        )
+        from main import BPSPipelineOrchestrator
+
+        if job_manager.cancel_requested:
+            job_manager.finish(success=False, err="Dibatalkan oleh admin")
+            return
+
+        orchestrator = BPSPipelineOrchestrator()
+        on_progress = _make_progress_callback()
+        result = orchestrator.resync_single_publication(
+            publication_id=publication_id,
+            force_download=force_download,
+            progress_callback=on_progress,
+        )
+
+        status = (result or {}).get("status")
+        if status == "SUCCESS":
+            job_manager.update("4. Memfinalisasi indeks vektor dan tabel PostgreSQL...", 95, processed=1, total=1)
+            job_manager.finish(success=True)
+        else:
+            err = (result or {}).get("error") or f"Targeted re-sync gagal (status: {status or 'UNKNOWN'})."
+            job_manager.finish(success=False, err=err)
+    except InterruptedError:
+        logger.info("[IngestionRouter] Targeted re-sync dihentikan oleh pengguna.")
+        job_manager.finish(success=False, err="Job dihentikan oleh pengguna.")
+    except Exception as ex:
+        logger.error(f"[IngestionRouter] Error executing targeted re-sync for [{publication_id}]: {ex}")
+        job_manager.finish(success=False, err=str(ex))
+
+
 def _run_crawler_task(mode: str, max_pages: int, pdf_path: Optional[str]):
     """Background task invoking master orchestrator pipeline safely."""
     try:
@@ -136,19 +224,7 @@ def _run_crawler_task(mode: str, max_pages: int, pdf_path: Optional[str]):
             job_manager.finish(success=False, err="Dibatalkan oleh admin")
             return
 
-        def _on_progress(
-            phase: Optional[str] = None,
-            progress: Optional[int] = None,
-            processed: int = 0,
-            total: int = 0,
-            log_msg: Optional[str] = None
-        ):
-            if job_manager.cancel_requested:
-                raise InterruptedError("Dibatalkan oleh pengguna")
-            if phase is not None and progress is not None:
-                job_manager.update(phase, progress, processed=processed, total=total)
-            if log_msg:
-                job_manager.log(log_msg)
+        _on_progress = _make_progress_callback()
 
         if mode == "statis":
             batch_count = (max_pages or 2) * 10
@@ -247,3 +323,48 @@ def stop_ingestion(authorization: Optional[str] = Header(None)) -> Dict[str, Any
     job_manager.status = "STOPPED"
     job_manager.log("Admin meminta penghentian scraper.")
     return {"status": "STOPPING", "message": "Permintaan pembatalan job berhasil dikirim."}
+
+
+@router.post("/resync/{publication_id}")
+def resync_publication(
+    publication_id: str,
+    background_tasks: BackgroundTasks,
+    force_download: bool = Query(default=True),
+    req: Optional[ResyncPublicationRequest] = Body(default=None),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
+    """Triggers targeted re-sync & re-embed for a single publication. Requires Admin Auth."""
+    effective_force = req.force_download if (req is not None and req.force_download is not None) else force_download
+
+    with job_manager.lock:
+        if job_manager.status == "RUNNING":
+            raise HTTPException(
+                status_code=409,
+                detail="Job ingestion sedang berjalan. Tunggu hingga selesai sebelum memulai targeted re-sync.",
+            )
+
+    if not _publication_exists(publication_id):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Publikasi '{publication_id}' tidak ditemukan di database atau registri.",
+        )
+
+    with job_manager.lock:
+        if job_manager.status == "RUNNING":
+            raise HTTPException(
+                status_code=409,
+                detail="Job ingestion sedang berjalan. Tunggu hingga selesai sebelum memulai targeted re-sync.",
+            )
+        job_id = f"resync_{publication_id}_{int(time.time())}"
+        job_manager.reset(job_id=job_id, mode="resync")
+
+    background_tasks.add_task(_run_resync_task, publication_id, effective_force)
+
+    return {
+        "status": "RUNNING",
+        "job_id": job_id,
+        "mode": "resync",
+        "publication_id": publication_id,
+        "force_download": effective_force,
+        "message": f"Targeted re-sync '{job_id}' untuk publikasi '{publication_id}' dijadwalkan di latar belakang.",
+    }

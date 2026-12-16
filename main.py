@@ -539,6 +539,199 @@ class BPSPipelineOrchestrator:
         print(f"  • Total Chunks Vectorized    : {total_indexed_chunks}")
         print("=" * 80 + "\n")
 
+    def _get_publication_record(self, publication_id: str) -> Optional[Dict[str, Any]]:
+        """Looks up a single publication record from PostgreSQL `publications` or SQLite registry."""
+        pg_rec: Optional[Dict[str, Any]] = None
+        if getattr(settings, "DB_CONNECTION", "").lower() in ("pgsql", "postgres", "postgresql"):
+            try:
+                from config.database import get_db_connection
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT publication_id, title, release_date, category, pdf_url,
+                                   local_file_path, file_size_bytes, download_status, extraction_status
+                            FROM publications
+                            WHERE publication_id = %s
+                            LIMIT 1;
+                            """,
+                            (publication_id,),
+                        )
+                        row = cur.fetchone()
+                        if row:
+                            pg_rec = {
+                                "publication_id": row[0],
+                                "title": row[1],
+                                "release_date": row[2],
+                                "category": row[3],
+                                "pdf_url": row[4],
+                                "local_file_path": row[5],
+                                "file_size_bytes": row[6],
+                                "download_status": row[7],
+                                "extraction_status": row[8],
+                            }
+            except Exception as exc:
+                logger.warning(f"[PostgreSQL] Failed lookup for publication [{publication_id}]: {exc}")
+
+        reg_rec = self.registry.get_record_by_id(publication_id) if hasattr(self.registry, "get_record_by_id") else None
+        if pg_rec and reg_rec:
+            for key in ("title", "release_date", "category", "pdf_url", "local_file_path"):
+                if not pg_rec.get(key) and reg_rec.get(key):
+                    pg_rec[key] = reg_rec[key]
+            return pg_rec
+        return pg_rec or reg_rec
+
+    def resync_single_publication(
+        self,
+        publication_id: str,
+        force_download: bool = True,
+        progress_callback: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Targets a single publication for re-sync & re-embed without full catalog crawl.
+        When force_download=True, refreshes metadata (if available) and atomically re-downloads
+        only that publication's PDF, then re-extracts & re-embeds (reusing embedding_cache)
+        and replaces only that publication's statistical_tables & vector_chunks.
+        """
+        def _notify(
+            phase: Optional[str] = None,
+            progress: Optional[int] = None,
+            processed: int = 0,
+            total: int = 1,
+            log_msg: Optional[str] = None,
+        ) -> None:
+            if not progress_callback:
+                return
+            try:
+                progress_callback(
+                    phase=phase,
+                    progress=progress,
+                    processed=processed,
+                    total=total,
+                    log_msg=log_msg,
+                )
+            except InterruptedError:
+                raise
+            except Exception:
+                pass
+
+        pub_record = self._get_publication_record(publication_id)
+        if not pub_record:
+            logger.warning(f"[Resync] Publication [{publication_id}] not found in PostgreSQL or SQLite registry.")
+            return {"status": "NOT_FOUND", "publication_id": publication_id}
+
+        pub_meta: Dict[str, Any] = {
+            "publication_id": publication_id,
+            "title": pub_record.get("title") or publication_id,
+            "release_date": pub_record.get("release_date") or "2026-01-01",
+            "category": pub_record.get("category") or "Statistik Umum",
+            "pdf_url": pub_record.get("pdf_url"),
+        }
+
+        _notify(
+            phase=f"Menyiapkan re-sync: {str(pub_meta['title'])[:40]}...",
+            progress=20,
+            processed=0,
+            total=1,
+            log_msg=f"[{publication_id}] Memulai targeted re-sync (force_download={force_download}).",
+        )
+
+        pdf_path: Optional[Path] = None
+        if force_download:
+            _notify(
+                phase="Mengunduh ulang PDF resmi BPS...",
+                progress=35,
+                processed=0,
+                total=1,
+                log_msg=f"[{publication_id}] Memeriksa metadata & mengunduh ulang PDF resmi...",
+            )
+            if hasattr(self.api_client, "fetch_publication_detail"):
+                try:
+                    fresh_meta = self.api_client.fetch_publication_detail(
+                        publication_id,
+                        title=pub_meta.get("title"),
+                        pdf_url=pub_meta.get("pdf_url"),
+                    )
+                    if fresh_meta:
+                        for key in ("title", "release_date", "category", "pdf_url", "cover_url", "abstract", "file_size"):
+                            if fresh_meta.get(key):
+                                pub_meta[key] = fresh_meta[key]
+                except Exception as exc:
+                    logger.warning(f"[Resync] Metadata refresh warning for [{publication_id}]: {exc}")
+
+            pdf_path = self.api_client.download_publication_pdf(pub_meta, force=True)
+            if not pdf_path:
+                err_msg = f"Gagal mengunduh ulang PDF untuk publikasi '{publication_id}'."
+                logger.error(f"[Resync] {err_msg}")
+                return {"status": "DOWNLOAD_FAILED", "publication_id": publication_id, "error": err_msg}
+        else:
+            local_cand = self._resolve_local_pdf(pub_record.get("local_file_path"))
+            if local_cand and local_cand.exists() and local_cand.stat().st_size > 0:
+                pdf_path = local_cand
+            else:
+                _notify(
+                    phase="File lokal tidak ditemukan, mengunduh PDF...",
+                    progress=35,
+                    processed=0,
+                    total=1,
+                    log_msg=f"[{publication_id}] PDF lokal tidak ditemukan; mencoba mengunduh dari BPS API/URL tersimpan.",
+                )
+                if not pub_meta.get("pdf_url") and hasattr(self.api_client, "fetch_publication_detail"):
+                    try:
+                        fresh_meta = self.api_client.fetch_publication_detail(
+                            publication_id,
+                            title=pub_meta.get("title"),
+                            pdf_url=pub_meta.get("pdf_url"),
+                        )
+                        if fresh_meta and fresh_meta.get("pdf_url"):
+                            pub_meta["pdf_url"] = fresh_meta["pdf_url"]
+                    except Exception as exc:
+                        logger.warning(f"[Resync] Metadata lookup warning for [{publication_id}]: {exc}")
+
+                pdf_path = self.api_client.download_publication_pdf(pub_meta, force=False)
+                if not pdf_path:
+                    err_msg = f"File PDF lokal tidak tersedia dan unduhan gagal untuk '{publication_id}'."
+                    logger.error(f"[Resync] {err_msg}")
+                    return {"status": "DOWNLOAD_FAILED", "publication_id": publication_id, "error": err_msg}
+
+        _notify(
+            phase="Mengekstrak tabel & memperbarui embedding...",
+            progress=60,
+            processed=0,
+            total=1,
+            log_msg=f"[{publication_id}] Mengekstrak ulang PDF: {pdf_path.name}",
+        )
+
+        if pub_meta.get("pdf_url"):
+            try:
+                self.registry.register_or_update_metadata(pub_meta)
+            except Exception:
+                pass
+
+        result = self.process_single_pdf(pdf_path, metadata=pub_meta, progress_callback=progress_callback)
+
+        if pub_meta.get("pdf_url") and getattr(settings, "DB_CONNECTION", "").lower() in ("pgsql", "postgres", "postgresql"):
+            try:
+                from config.database import get_db_connection
+                with get_db_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE publications SET pdf_url = %s, updated_at = NOW() WHERE publication_id = %s;",
+                            (pub_meta["pdf_url"], publication_id),
+                        )
+                        conn.commit()
+            except Exception as exc:
+                logger.debug(f"[Resync] Non-fatal error updating pdf_url in PostgreSQL for [{publication_id}]: {exc}")
+
+        _notify(
+            phase="Re-sync publikasi selesai.",
+            progress=95,
+            processed=1,
+            total=1,
+            log_msg=f"[{publication_id}] Re-sync selesai dengan status {result.get('status')}.",
+        )
+        return result
+
     def run_mode_test(self, progress_callback: Optional[Any] = None) -> None:
         """
         MODE 3: TEST (Single Document Verification)

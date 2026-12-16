@@ -140,15 +140,82 @@ class BPSWebApiClient:
         logger.info(f"[BPSWebApiClient] Discovered {len(all_items)} publications from BPS Web API.")
         return all_items
 
-    def download_publication_pdf(self, pub_meta: Dict[str, Any]) -> Optional[Path]:
+    @staticmethod
+    def _extract_bps_hex_id(publication_id: str, pdf_url: Optional[str] = None) -> Optional[str]:
+        """Extracts a 24-char hex BPS publication ID from publication_id or pdf_url when present."""
+        for candidate in (publication_id or "", pdf_url or ""):
+            match = re.search(r"(?:^|[/_-])([0-9a-f]{24})(?:$|[/_-])", str(candidate), re.IGNORECASE)
+            if match:
+                return match.group(1)
+            match_word = re.search(r"\b([0-9a-f]{24})\b", str(candidate), re.IGNORECASE)
+            if match_word:
+                return match_word.group(1)
+        return None
+
+    def fetch_publication_detail(
+        self,
+        publication_id: str,
+        title: Optional[str] = None,
+        pdf_url: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Fetches fresh metadata (including direct PDF URL) for a single publication via
+        `view/model/publication` (when 24-hex ID is available) or title keyword search.
+        """
+        bps_hex_id = self._extract_bps_hex_id(publication_id, pdf_url)
+        if bps_hex_id:
+            payload = self._get_api_json(f"view/model/publication/domain/{self.domain_id}/id/{bps_hex_id}")
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if payload.get("status") == "OK" and isinstance(data, dict):
+                resolved_pdf = data.get("pdf") or pdf_url
+                return {
+                    "publication_id": publication_id,
+                    "title": data.get("title") or title or publication_id,
+                    "release_date": data.get("rl_date") or data.get("sch_date"),
+                    "category": data.get("subj") or "Statistik Daerah",
+                    "pdf_url": resolved_pdf,
+                    "cover_url": data.get("cover"),
+                    "abstract": data.get("abstract"),
+                    "file_size": data.get("size"),
+                    "detail_url": f"https://demakkab.bps.go.id/id/publication/{bps_hex_id}",
+                }
+
+        if title:
+            from urllib.parse import quote
+            payload = self._get_api_json(
+                f"list/model/publication/domain/{self.domain_id}/keyword/{quote(str(title).strip())}"
+            )
+            parsed = self._extract_list_page(payload)
+            items = parsed.get("items") or []
+            title_norm = str(title).strip().lower()
+            matched = next(
+                (it for it in items if str(it.get("title", "")).strip().lower() == title_norm and it.get("pdf")),
+                None,
+            ) or (items[0] if items and items[0].get("pdf") else None)
+            if matched:
+                return {
+                    "publication_id": publication_id,
+                    "title": matched.get("title") or title,
+                    "release_date": matched.get("rl_date") or matched.get("sch_date"),
+                    "category": matched.get("subj") or "Statistik Daerah",
+                    "pdf_url": matched.get("pdf"),
+                    "cover_url": matched.get("cover"),
+                    "abstract": matched.get("abstract"),
+                    "file_size": matched.get("size"),
+                }
+
+        return None
+
+    def download_publication_pdf(self, pub_meta: Dict[str, Any], force: bool = False) -> Optional[Path]:
         """
         Directly downloads official PDF stream from BPS Web API.
-        Saves locally and registers in SQLite registry.
+        Saves locally via atomic .tmp -> .pdf swap and registers in SQLite registry.
+        When force=True, bypasses local disk and registry caches and overwrites atomically.
         """
         pub_id = pub_meta["publication_id"]
-        title = pub_meta["title"]
+        title = pub_meta.get("title") or pub_id
         pdf_url = pub_meta.get("pdf_url")
-        release_date = pub_meta.get("release_date", "2026-01-01")
+        release_date = pub_meta.get("release_date") or "2026-01-01"
 
         if not pdf_url:
             logger.warning(f"[BPSWebApiClient] No direct PDF URL for publication [{pub_id}] {title}")
@@ -156,7 +223,10 @@ class BPSWebApiClient:
 
         # Determine year/month subfolder
         try:
-            year, month, _ = release_date.split("-")
+            parts = str(release_date)[:10].split("-")
+            year, month = parts[0], parts[1]
+            if not (year.isdigit() and month.isdigit()):
+                raise ValueError("invalid date")
         except Exception:
             year, month = "2026", "01"
 
@@ -164,23 +234,28 @@ class BPSWebApiClient:
         target_folder.mkdir(parents=True, exist_ok=True)
 
         slug = self._slugify(title)[:60]
-        filename = f"{pub_id}_{slug}.pdf"
+        filename = f"{pub_id}_{slug}.pdf" if slug else f"{pub_id}.pdf"
         target_file_path = target_folder / filename
+        tmp_file_path = target_file_path.with_suffix(".pdf.tmp")
 
-        # 1. Check existing disk file
-        if target_file_path.exists() and target_file_path.stat().st_size > 1000:
-            file_size = target_file_path.stat().st_size
-            self.registry.register_or_update_metadata(pub_meta)
-            self.registry.mark_download_success(pub_id, str(target_file_path), file_size)
-            logger.info(f"[BPSWebApiClient] Using cached PDF on disk: {target_file_path.name}")
-            return target_file_path
+        if not force:
+            # 1. Check existing disk file
+            if target_file_path.exists() and target_file_path.stat().st_size > 1000:
+                file_size = target_file_path.stat().st_size
+                self.registry.register_or_update_metadata(pub_meta)
+                self.registry.mark_download_success(pub_id, str(target_file_path), file_size)
+                logger.info(f"[BPSWebApiClient] Using cached PDF on disk: {target_file_path.name}")
+                return target_file_path
 
-        # 2. Check if already in registry
-        if self.registry.is_already_downloaded(pub_id):
-            logger.info(f"[BPSWebApiClient] Skipping download (Already downloaded in registry): [{pub_id}] {title}")
-            return None
+            # 2. Check if already in registry
+            if self.registry.is_already_downloaded(pub_id):
+                logger.info(f"[BPSWebApiClient] Skipping download (Already downloaded in registry): [{pub_id}] {title}")
+                return None
 
-        logger.info(f"[BPSWebApiClient] Downloading official PDF: [{pub_id}] '{title}' ({pub_meta.get('file_size', '')})...")
+        logger.info(
+            f"[BPSWebApiClient] {'Force-downloading' if force else 'Downloading'} official PDF: "
+            f"[{pub_id}] '{title}' ({pub_meta.get('file_size', '')})..."
+        )
         try:
             with self.client.stream("GET", pdf_url, timeout=90.0) as resp:
                 if resp.status_code != 200:
@@ -188,17 +263,20 @@ class BPSWebApiClient:
                     self.registry.mark_download_failed(pub_id)
                     return None
 
-                with open(target_file_path, "wb") as f:
+                with open(tmp_file_path, "wb") as f:
                     for chunk in resp.iter_bytes(chunk_size=32768):
                         f.write(chunk)
 
-            # Validate PDF integrity
-            if target_file_path.exists():
-                file_size = target_file_path.stat().st_size
-                with open(target_file_path, "rb") as f:
+            # Validate PDF integrity on .tmp before atomic replacement
+            if tmp_file_path.exists():
+                file_size = tmp_file_path.stat().st_size
+                with open(tmp_file_path, "rb") as f:
                     header = f.read(10)
                 if b"%PDF" in header and file_size > 1000:
-                    logger.success(f"[BPSWebApiClient] Successfully downloaded {target_file_path.name} ({file_size:,} bytes).")
+                    tmp_file_path.replace(target_file_path)
+                    logger.success(
+                        f"[BPSWebApiClient] Successfully downloaded {target_file_path.name} ({file_size:,} bytes)."
+                    )
                     self.registry.register_or_update_metadata(pub_meta)
                     self.registry.mark_download_success(
                         publication_id=pub_id,
@@ -207,15 +285,14 @@ class BPSWebApiClient:
                     )
                     return target_file_path
                 else:
-                    logger.warning(f"[BPSWebApiClient] Downloaded file for {pub_id} is invalid. Removing.")
-                    target_file_path.unlink(missing_ok=True)
+                    logger.warning(f"[BPSWebApiClient] Downloaded file for {pub_id} is invalid. Removing temp file.")
+                    tmp_file_path.unlink(missing_ok=True)
 
             self.registry.mark_download_failed(pub_id)
             return None
         except Exception as ex:
-            logger.error(f"[BPSWebApiClient] Download exception for [{pub_id}]: {ex}")
-            if target_file_path.exists():
-                target_file_path.unlink(missing_ok=True)
+            logger.error(f"[BPSWebApiClient] Download exception for [{pub_id}]: {self._redact_key(ex)}")
+            tmp_file_path.unlink(missing_ok=True)
             self.registry.mark_download_failed(pub_id)
             return None
 
