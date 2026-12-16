@@ -51,13 +51,17 @@ def handle_chat_request(payload: Dict[str, Any]) -> Dict[str, Any]:
         top_k=top_k
     )
 
+    timing = result.get("timing", {})
+    print(f"[API DEBUG] Timing from bot.ask: {timing}")
+
     return {
         "status": "success",
         "data": {
             "answer": result["answer"],
             "citations": result["citations"],
             "session_id": result["session_id"],
-            "total_references": len(result["citations"])
+            "total_references": len(result["citations"]),
+            "timing": timing
         }
     }
 
@@ -87,6 +91,9 @@ try:
                 logger.warning(f"[API Lifespan] Audit schema initialization skipped: {exc}")
         yield
 
+        # Shutdown: cleanup if needed
+        pass
+
     app = FastAPI(
         title="BPS Demak Command Center & AI Assistant API",
         description="Unified Enterprise Backend for Sahabat Data BPS Demak (3321)",
@@ -94,7 +101,7 @@ try:
         lifespan=lifespan
     )
 
-    # Whitelist trusted origins: local development, BPS intranet, and official portals
+# Whitelist trusted origins: local development, BPS intranet, and official portals
     ALLOWED_ORIGINS = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

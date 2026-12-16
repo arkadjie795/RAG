@@ -166,11 +166,21 @@ for msg in st.session_state.messages:
                     hal = cit.get("halaman", "-")
                     thn = cit.get("tahun", "-")
                     tbl = cit.get("judul_tabel", "-")
-                    st.markdown(
-                        f"**{idx}. {doc_title} ({thn})**  \n"
-                        f"- *Halaman:* {hal}  \n"
-                        f"- *Tabel/Bagian:* {tbl}"
-                    )
+                    link = cit.get("link_publikasi", "")
+
+                    if link:
+                        st.markdown(
+                            f"**{idx}. [{doc_title}]({link})** ({thn})  \n"
+                            f"- *Halaman:* {hal}  \n"
+                            f"- *Tabel/Bagian:* {tbl}  \n"
+                            f"- 🔗 [Buka di Situs Resmi BPS]({link})"
+                        )
+                    else:
+                        st.markdown(
+                            f"**{idx}. {doc_title}** ({thn})  \n"
+                            f"- *Halaman:* {hal}  \n"
+                            f"- *Tabel/Bagian:* {tbl}"
+                        )
 
 # Input Box
 prompt = st.chat_input("Ketik pertanyaan Anda tentang data BPS Demak di sini...")
@@ -212,11 +222,21 @@ if prompt:
                         hal = cit.get("halaman", "-")
                         thn = cit.get("tahun", "-")
                         tbl = cit.get("judul_tabel", "-")
-                        st.markdown(
-                            f"**{idx}. {doc_title} ({thn})**  \n"
-                            f"- *Halaman:* {hal}  \n"
-                            f"- *Tabel/Bagian:* {tbl}"
-                        )
+                        link = cit.get("link_publikasi", "")
+
+                        if link:
+                            st.markdown(
+                                f"**{idx}. [{doc_title}]({link})** ({thn})  \n"
+                                f"- *Halaman:* {hal}  \n"
+                                f"- *Tabel/Bagian:* {tbl}  \n"
+                                f"- 🔗 [Buka di Situs Resmi BPS]({link})"
+                            )
+                        else:
+                            st.markdown(
+                                f"**{idx}. {doc_title}** ({thn})  \n"
+                                f"- *Halaman:* {hal}  \n"
+                                f"- *Tabel/Bagian:* {tbl}"
+                            )
 
             # Save to history
             st.session_state.messages.append({

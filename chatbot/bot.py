@@ -4,6 +4,7 @@ Coordinates RAG Feeding, Conversational Intelligence, Prompt Composition, LLM In
 """
 import re
 import threading
+import time
 from typing import Optional, Dict, Any, List
 from loguru import logger
 
@@ -53,6 +54,16 @@ def is_conversational_or_greeting(text: str) -> bool:
     if any(k in clean for k in inquiry_keywords):
         return False
 
+    # VAGUE QUERIES without specific entities → conversational (don't trigger heavy RAG)
+    # Examples: "pertanyaan statistik di sini", "data di sini", "info ini", "bisa kasih data"
+    vague_signals = [
+        "pertanyaan statistik", "data di sini", "info di sini", "data ini",
+        "bisa kasih data", "minta data", "minta info", "kasih tau", "kasih info",
+        "beritahu", "tanya ini", "tanya soal"
+    ]
+    if any(p in clean for p in vague_signals):
+        return True
+
     # Standalone greetings and courtesies
     single_word_signals = {
         "halo", "hai", "hei", "hi", "hello", "pagi", "siang", "sore", "malam",
@@ -60,6 +71,17 @@ def is_conversational_or_greeting(text: str) -> bool:
     }
     if words.intersection(single_word_signals) and len(words) <= 3:
         return True
+
+    # Short vague questions without specific entities (kecamatan, tahun, indikator)
+    if len(words) <= 5:
+        specific_entities = [
+            "kecamatan", "tahun", "2024", "2023", "2022", "2021", "2020",
+            "penduduk", "pdrb", "ipm", "kemiskinan", "inflasi", "padi", "produksi",
+            "panen", "sekolah", "rumah sakit", "puskesmas"
+        ]
+        has_specific = any(e in clean for e in specific_entities)
+        if not has_specific and len(words) <= 4:
+            return True
 
     return False
 
@@ -213,13 +235,21 @@ class BPSChatbot:
         # Mode 2: Statistical Data Inquiry -> Feed data from RAG pipeline
         effective_query = self._resolve_followup_query(question, session.history)
         logger.info(f"[BPSChatbot] Routing '{question}' (Effective Query: '{effective_query}') to Grounded RAG Data Feeding Mode.")
+        
+        # Default top_k=3 for speed (was 5)
+        effective_top_k = top_k if top_k else 3
+        
+        # === TIMING: feed_context ===
+        t0 = time.perf_counter()
         rag_package = self.feeder.feed_context(
             query=effective_query,
             daerah=daerah,
             tahun=tahun,
             kategori=kategori,
-            top_k=top_k
+            top_k=effective_top_k
         )
+        t_feed = time.perf_counter() - t0
+        logger.info(f"[TIMING] feeder.feed_context: {t_feed:.3f}s")
 
         context_str = rag_package["context_text"]
         citations = rag_package["citations"]
@@ -231,14 +261,21 @@ class BPSChatbot:
             user_query=question
         )
 
+        # === TIMING: LLM generate ===
+        t0 = time.perf_counter()
         answer = self.llm.generate(
             prompt=prompt,
             system_prompt=BPS_SYSTEM_PROMPT
         )
+        t_llm = time.perf_counter() - t0
+        logger.info(f"[TIMING] LLM generate: {t_llm:.3f}s")
 
         session.add_user_message(question)
         session.add_assistant_message(answer, citations=citations)
 
+        # Extract timing from rag_package
+        timing_info = rag_package.get("timing", {})
+        
         return {
             "answer": answer,
             "citations": citations,
@@ -246,7 +283,14 @@ class BPSChatbot:
             "context_fed": context_str,
             "session_id": session_id,
             "mode": "rag_data",
-            "type": "rag_data"
+            "type": "rag_data",
+            "timing": {
+                "feed_context_total": t_feed,
+                "llm_generate": t_llm,
+                "retrieve": timing_info.get("retrieve", 0),
+                "link_lookup": timing_info.get("link_lookup", 0),
+                "format_context": timing_info.get("format_context", 0)
+            }
         }
 
     def stream_ask(

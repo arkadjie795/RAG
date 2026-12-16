@@ -774,6 +774,7 @@ class RAGFeeder:
             })
 
         # Step 1: Hybrid Retrieval (PostgreSQL) or Dense Vector Search
+        t0 = time.perf_counter()
         results = []
         t_search_start = time.perf_counter()
         if self.hybrid_retriever is not None:
@@ -794,6 +795,8 @@ class RAGFeeder:
                 kategori=kategori,
                 n_results=top_k
             )
+        t_retrieve = time.perf_counter() - t0
+        logger.info(f"[TIMING] Hybrid retrieval: {t_retrieve:.3f}s ({len(results)} results)")
 
         search_ms = (time.perf_counter() - t_search_start) * 1000.0
         t_enrich_start = time.perf_counter()
