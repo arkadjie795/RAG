@@ -83,10 +83,21 @@ class HybridRetriever:
             'bps', 'di', 'pada', 'ke', 'dari', 'yang', 'ini', 'itu', 'tersebut', 'ada',
             'kabupaten', 'kecamatan', 'desa', 'kelurahan'
         }
-        tokens = list(dict.fromkeys([
-            w for w in re.findall(r'\b[a-zA-Z0-9]+\b', query.lower()) 
+        base_tokens = list(dict.fromkeys([
+            w for w in re.findall(r'\b[a-zA-Z0-9]+\b', query.lower())
             if w not in stopwords and len(w) > 2
         ]))
+        # Drop ubiquitous BPS Demak / boilerplate words and years (handled by `tahun`
+        # filter) so GIN index scans stay selective instead of triggering seq scans.
+        ubiquitous_tokens = {
+            'demak', 'jumlah', 'total', 'terbaru', 'sekarang', 'saat',
+            'rata', 'banyak', 'persentase', 'statistik',
+        }
+        salient_tokens = [
+            w for w in base_tokens
+            if w not in ubiquitous_tokens and not re.fullmatch(r"20\d{2}", w)
+        ]
+        tokens = salient_tokens if salient_tokens else base_tokens
         lexical_ts_query = " | ".join(tokens) if tokens else query
 
         sql = f"""

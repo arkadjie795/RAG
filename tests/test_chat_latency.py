@@ -5,6 +5,9 @@ with in-memory fakes so `RAGFeeder.feed_context()` can run offline.
 """
 import json
 import re
+import sys
+import threading
+import types
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,10 +16,12 @@ from loguru import logger
 from chatbot.api import app
 from chatbot.bot import BPSChatbot
 from chatbot.config import ChatbotConfig, bot_config
+from chatbot.llm_client import LLMClient
 from chatbot.memory import ChatSession
 from chatbot.rag_feeder import RAGFeeder
 from modules.retrieval.hybrid_search import HybridRetriever
 from modules.storage.postgres_store import PostgresVectorStore
+from modules.vectorization.embedder import VectorEmbedder
 
 
 class FakeHybridRetriever:
@@ -691,6 +696,137 @@ def test_api_chat_stream_emits_status_event(monkeypatch):
     assert [e["type"] for e in events] == ["status", "metadata", "token", "done"]
     assert events[0]["message"] == "Mencari data statistik..."
     assert events[1]["timings"]["total_ms"] == 1.5
+
+
+def test_embedder_init_model_is_thread_safe_and_prefers_local_cache(monkeypatch):
+    init_calls = []
+    barrier = threading.Barrier(2)
+
+    class FakeSentenceTransformer:
+        def __init__(self, model_name, **kwargs):
+            init_calls.append((model_name, kwargs))
+            # Sleep briefly on first load so a second unguarded caller would race.
+            threading.Event().wait(0.05)
+
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.SentenceTransformer = FakeSentenceTransformer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+
+    embedder = VectorEmbedder(model_name="fake/model")
+    errors = []
+
+    def _worker():
+        try:
+            barrier.wait(timeout=2)
+            embedder._init_model()
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert not errors
+    assert len(init_calls) == 1
+    assert init_calls[0] == ("fake/model", {"local_files_only": True})
+
+
+def test_embedder_init_model_falls_back_to_download_when_not_cached(monkeypatch):
+    init_calls = []
+
+    class FakeSentenceTransformer:
+        def __init__(self, model_name, **kwargs):
+            init_calls.append((model_name, kwargs))
+            if kwargs.get("local_files_only"):
+                raise OSError("not in local cache")
+
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.SentenceTransformer = FakeSentenceTransformer
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+
+    embedder = VectorEmbedder(model_name="fake/model")
+    embedder._init_model()
+
+    assert init_calls == [
+        ("fake/model", {"local_files_only": True}),
+        ("fake/model", {}),
+    ]
+
+
+def test_hybrid_retriever_drops_ubiquitous_demak_and_year_tokens(monkeypatch):
+    fake_db = make_fake_connection()
+    monkeypatch.setattr("modules.retrieval.hybrid_search.get_db_connection", fake_db)
+
+    retriever = HybridRetriever(embedder=DummyEmbedder())
+    retriever.search("berapa jumlah penduduk demak 2024", top_k=4)
+
+    _, params = fake_db.conn.cursor_obj.executed[1]
+    # params[9] and params[10] are lexical_ts_query
+    assert params[9] == "penduduk"
+    assert params[10] == "penduduk"
+
+    # When a query has only ubiquitous terms, fallback keeps them so FTS stays valid.
+    retriever.search("jumlah demak 2024", top_k=4)
+    _, fallback_params = fake_db.conn.cursor_obj.executed[3]
+    assert fallback_params[9]
+
+
+def test_llm_client_caches_429_cooldown_and_skips_throttled_model(monkeypatch):
+    monkeypatch.setattr(bot_config, "GEMINI_MODEL", "gemini-3.5-flash", raising=False)
+    requested_models = []
+
+    class FakeStreamResponse:
+        def __init__(self, status_code, lines=None):
+            self.status_code = status_code
+            self._lines = lines or []
+
+        def iter_lines(self):
+            return iter(self._lines)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    class FakeHttpxClient:
+        def stream(self, method, url, **kwargs):
+            model = url.split("/models/")[1].split(":")[0]
+            requested_models.append(model)
+            if model == "gemini-3.5-flash":
+                return FakeStreamResponse(429)
+            return FakeStreamResponse(
+                200,
+                ['data: {"candidates": [{"content": {"parts": [{"text": "OK"}]}}]}'],
+            )
+
+    llm = LLMClient(provider="gemini")
+    llm.client = FakeHttpxClient()
+
+    first = "".join(llm._stream_gemini("hi", "sys", "fake-key"))
+    second = "".join(llm._stream_gemini("hi again", "sys", "fake-key"))
+
+    assert first == "OK"
+    assert second == "OK"
+    # Second call should go straight to gemini-3.1-flash-lite without hitting 429 again.
+    assert requested_models == [
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-flash-lite",
+    ]
+
+
+def test_fastapi_lifespan_warms_chatbot_at_startup(monkeypatch):
+    calls = []
+    monkeypatch.setattr("chatbot.api.get_chatbot", lambda: calls.append("warmed"))
+
+    with TestClient(app):
+        pass
+
+    assert calls == ["warmed"]
+
 
 
 

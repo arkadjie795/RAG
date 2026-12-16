@@ -4,6 +4,7 @@ Generates 384-dimensional dense semantic embeddings using SentenceTransformers
 with PostgreSQL persistent cache and batch processing.
 """
 import hashlib
+import threading
 from typing import List, Dict, Any, Optional
 import numpy as np
 from loguru import logger
@@ -17,44 +18,52 @@ class VectorEmbedder:
     def __init__(self, model_name: Optional[str] = None):
         self.model_name = model_name or settings.EMBEDDING_MODEL_NAME
         self._model = None
+        self._init_lock = threading.Lock()
         self._memory_cache: Dict[str, List[float]] = {}
 
     def _init_model(self):
-        """Initializes the primary SentenceTransformer model."""
+        """Initializes the primary SentenceTransformer model thread-safely."""
         if self._model is not None:
             return
 
-        try:
-            import os
-            import warnings
-            os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
-            os.environ["TOKENIZERS_PARALLELISM"] = "false"
-            warnings.filterwarnings("ignore")
+        with self._init_lock:
+            if self._model is not None:
+                return
 
             try:
-                from transformers.utils import logging as tf_logging
-                tf_logging.disable_progress_bar()
-                tf_logging.set_verbosity_error()
-            except Exception:
-                pass
+                import os
+                import warnings
+                os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+                os.environ["TOKENIZERS_PARALLELISM"] = "false"
+                warnings.filterwarnings("ignore")
 
-            try:
-                from huggingface_hub.utils import disable_progress_bars, logging as hf_logging
-                disable_progress_bars()
-                hf_logging.set_verbosity_error()
-            except Exception:
-                pass
+                try:
+                    from transformers.utils import logging as tf_logging
+                    tf_logging.disable_progress_bar()
+                    tf_logging.set_verbosity_error()
+                except Exception:
+                    pass
 
-            logger.info(f"[Embedder] Loading SentenceTransformer model: '{self.model_name}'...")
-            from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(self.model_name)
-            logger.info("[Embedder] Successfully loaded SentenceTransformer model.")
-        except Exception as e:
-            logger.error(f"[Embedder] Critical error loading SentenceTransformer '{self.model_name}': {e}")
-            raise RuntimeError(
-                f"Embedding model '{self.model_name}' could not be loaded: {e}. "
-                "Ensure sentence-transformers and PyTorch are properly installed."
-            )
+                try:
+                    from huggingface_hub.utils import disable_progress_bars, logging as hf_logging
+                    disable_progress_bars()
+                    hf_logging.set_verbosity_error()
+                except Exception:
+                    pass
+
+                logger.info(f"[Embedder] Loading SentenceTransformer model: '{self.model_name}'...")
+                from sentence_transformers import SentenceTransformer
+                try:
+                    self._model = SentenceTransformer(self.model_name, local_files_only=True)
+                except Exception:
+                    self._model = SentenceTransformer(self.model_name)
+                logger.info("[Embedder] Successfully loaded SentenceTransformer model.")
+            except Exception as e:
+                logger.error(f"[Embedder] Critical error loading SentenceTransformer '{self.model_name}': {e}")
+                raise RuntimeError(
+                    f"Embedding model '{self.model_name}' could not be loaded: {e}. "
+                    "Ensure sentence-transformers and PyTorch are properly installed."
+                )
 
     def _compute_hash(self, text: str) -> str:
         """Computes deterministic MD5 hash of model + normalized text for cache key."""

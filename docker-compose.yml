@@ -12,6 +12,7 @@ services:
       - ./data_publikasi:/app/data_publikasi
       - ./database:/app/database
       - ./logs:/app/logs
+      - hf_cache:/root/.cache/huggingface
     environment:
       - TZ=Asia/Jakarta
       # Database PostgreSQL + pgvector
@@ -26,7 +27,7 @@ services:
       - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.1-flash-lite}
       # SIPETRA SSO (BPS Demak OAuth2)
       - SIPETRA_CLIENT_ID=${SIPETRA_CLIENT_ID:-}
       - SIPETRA_CLIENT_SECRET=${SIPETRA_CLIENT_SECRET:-}
@@ -38,3 +39,6 @@ services:
       - SCORE_THRESHOLD=${SCORE_THRESHOLD:-0.30}
       - MAX_TABLE_ROWS_IN_CONTEXT=${MAX_TABLE_ROWS_IN_CONTEXT:-20}
       - DEFAULT_REGION=${DEFAULT_REGION:-Kabupaten Demak}
+
+volumes:
+  hf_cache:

@@ -4,8 +4,9 @@ Zero extra heavy SDK requirements; seamlessly supports Google Gemini, OpenAI,
 Groq, Ollama / Local LLM, and Mock/Dry-run modes.
 """
 import os
+import time
 import httpx
-from typing import Optional
+from typing import Dict, List, Optional
 from loguru import logger
 from chatbot.config import bot_config
 
@@ -13,9 +14,29 @@ from chatbot.config import bot_config
 class LLMClient:
     """Unified client for invoking language models across multiple providers."""
 
+    _GEMINI_BACKUPS = ("gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview")
+
     def __init__(self, provider: Optional[str] = None):
         self.provider = (provider or bot_config.LLM_PROVIDER).lower()
         self.client = httpx.Client(timeout=60.0)
+        self._cooldown_until: Dict[str, float] = {}
+
+    def _candidate_gemini_models(self, primary_model: Optional[str]) -> List[str]:
+        """Builds ordered Gemini candidates, skipping models in active cooldown."""
+        ordered: List[str] = []
+        for m in (primary_model or "gemini-3.1-flash-lite", *self._GEMINI_BACKUPS):
+            if m and m not in ordered:
+                ordered.append(m)
+        now = time.monotonic()
+        active = [m for m in ordered if self._cooldown_until.get(m, 0.0) <= now]
+        return active if active else ordered
+
+    def _record_gemini_failure(self, model: str, status_code: Optional[int]) -> None:
+        """Temporarily cools down rate-limited (429) or missing (404) models."""
+        if status_code == 429:
+            self._cooldown_until[model] = time.monotonic() + 60.0
+        elif status_code == 404:
+            self._cooldown_until[model] = time.monotonic() + 300.0
 
     def generate(self, prompt: str, system_prompt: str) -> str:
         """Dispatches generation request to the configured provider."""
@@ -51,11 +72,7 @@ class LLMClient:
     def _stream_gemini(self, prompt: str, system_prompt: str, api_key: str):
         """Streams text chunks directly from Google Gemini REST SSE API."""
         import json
-        primary_model = bot_config.GEMINI_MODEL or "gemini-3.1-flash-lite"
-        candidates_to_try = [primary_model]
-        for backup in ["gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash"]:
-            if backup not in candidates_to_try:
-                candidates_to_try.append(backup)
+        candidates_to_try = self._candidate_gemini_models(bot_config.GEMINI_MODEL)
 
         headers = {
             "Content-Type": "application/json",
@@ -99,6 +116,7 @@ class LLMClient:
                         if streamed_any:
                             return
                     else:
+                        self._record_gemini_failure(model, resp.status_code)
                         logger.warning(f"[LLMClient Stream] Model {model} status {resp.status_code}. Retrying...")
             except Exception as e:
                 logger.warning(f"[LLMClient Stream] Model {model} failed: {e}. Retrying...")
@@ -108,11 +126,7 @@ class LLMClient:
 
     def _call_gemini(self, prompt: str, system_prompt: str, api_key: str) -> str:
         """Calls Google Gemini REST API with automatic resilient fallback."""
-        primary_model = bot_config.GEMINI_MODEL or "gemini-3.1-flash-lite"
-        candidates_to_try = [primary_model]
-        for backup in ["gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"]:
-            if backup not in candidates_to_try:
-                candidates_to_try.append(backup)
+        candidates_to_try = self._candidate_gemini_models(bot_config.GEMINI_MODEL)
 
         headers = {
             "Content-Type": "application/json",
@@ -160,6 +174,7 @@ class LLMClient:
                         return "".join(clean_parts).strip()
                     return "Maaf, tidak ada tanggapan yang dihasilkan oleh model Gemini."
                 else:
+                    self._record_gemini_failure(model, resp.status_code)
                     last_error = f"{resp.status_code}: {resp.text[:120]}"
                     logger.warning(f"[LLMClient] Model '{model}' returned status {resp.status_code}. Trying next candidate...")
             except Exception as e:

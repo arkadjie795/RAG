@@ -58,6 +58,13 @@ docker compose up -d --build
 
 ## Changelog
 
+### 2026-12-16
+- **Perbaikan Latensi Cold-Start, FTS Seq-Scan, & Gemini 429 Cooldown**:
+  - Menambahkan `threading.Lock()` dan fast-path `local_files_only=True` pada `VectorEmbedder._init_model()` di [`modules/vectorization/embedder.py`](modules/vectorization/embedder.py) untuk mencegah race condition double-load dan pengecekan jaringan berulang ke HuggingFace.
+  - Menambahkan `lifespan` startup warmup di [`chatbot/api.py`](chatbot/api.py) dan persistent volume `hf_cache:/root/.cache/huggingface` di [`docker-compose.yml`](docker-compose.yml) agar model embedding langsung siap saat container boot dan tidak terhapus saat rebuild.
+  - Menyaring token generik (`demak`, `jumlah`, `total`, dll.) serta tahun 4-digit dari `lexical_ts_query` pada `HybridRetriever.search()` di [`modules/retrieval/hybrid_search.py`](modules/retrieval/hybrid_search.py) agar PostgreSQL menggunakan indeks GIN (`idx_chunks_tsv`) alih-alih parallel sequential scan + disk sort.
+  - Mengubah default `GEMINI_MODEL` ke `gemini-3.1-flash-lite` di [`chatbot/config.py`](chatbot/config.py) & [`docker-compose.yml`](docker-compose.yml) serta menambahkan cooldown otomatis saat model mengembalikan `429`/`404` pada `LLMClient` di [`chatbot/llm_client.py`](chatbot/llm_client.py).
+
 ### 2026-12-15
 - **Optimasi Latensi Chat & Instrumentasi Pipeline RAG (`feat/chat-latency-optimization`)**:
   - Menambahkan pengukuran durasi per tahap (`timings`: `search_ms`, `enrich_ms`, `total_ms`) dan logging `[RAGFeeder] timings ...` pada [`chatbot/rag_feeder.py`](chatbot/rag_feeder.py).

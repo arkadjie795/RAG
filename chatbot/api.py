@@ -61,6 +61,7 @@ def handle_chat_request(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 # Optional FastAPI application if installed
 try:
+    from contextlib import asynccontextmanager
     from fastapi import FastAPI, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
     from pydantic import BaseModel
@@ -71,10 +72,17 @@ try:
     from api.routers.data_viewer import router as data_viewer_router
     from api.routers.system_telemetry import router as system_telemetry_router
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # Warm up chatbot and background embedder at startup instead of on first user chat.
+        get_chatbot()
+        yield
+
     app = FastAPI(
         title="BPS Demak Command Center & AI Assistant API",
         description="Unified Enterprise Backend for Sahabat Data BPS Demak (3321)",
-        version="2.0.0"
+        version="2.0.0",
+        lifespan=lifespan
     )
 
     # Whitelist trusted origins: local development, BPS intranet, and official portals
