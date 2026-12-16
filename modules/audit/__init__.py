@@ -14,6 +14,12 @@ from modules.audit.detectors import (
     detect_extraction_anomalies,
     detect_chat_blind_spots,
 )
+from modules.audit.runner import (
+    AuditRunner,
+    AuditJobState,
+    AuditAlreadyRunningError,
+    audit_job_state,
+)
 
 __all__ = [
     "AuditStore",
@@ -27,4 +33,8 @@ __all__ = [
     "detect_pdf_vs_api_conflicts",
     "detect_extraction_anomalies",
     "detect_chat_blind_spots",
+    "AuditRunner",
+    "AuditJobState",
+    "AuditAlreadyRunningError",
+    "audit_job_state",
 ]
