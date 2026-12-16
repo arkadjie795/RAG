@@ -48,13 +48,17 @@ def handle_chat_request(payload: Dict[str, Any]) -> Dict[str, Any]:
         top_k=top_k
     )
 
+    timing = result.get("timing", {})
+    print(f"[API DEBUG] Timing from bot.ask: {timing}")
+
     return {
         "status": "success",
         "data": {
             "answer": result["answer"],
             "citations": result["citations"],
             "session_id": result["session_id"],
-            "total_references": len(result["citations"])
+            "total_references": len(result["citations"]),
+            "timing": timing
         }
     }
 
@@ -65,6 +69,8 @@ try:
     from fastapi import FastAPI, HTTPException
     from fastapi.middleware.cors import CORSMiddleware
     from pydantic import BaseModel
+    from contextlib import asynccontextmanager
+    import threading
 
     # Import Modular Routers
     from api.routers.auth import router as auth_router
@@ -73,10 +79,26 @@ try:
     from api.routers.system_telemetry import router as system_telemetry_router
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
-        # Warm up chatbot and background embedder at startup instead of on first user chat.
-        get_chatbot()
+    async def lifespan(app: FastAPI):
+        # Warm up chatbot and background embedder at startup
+        from chatbot.bot import BPSChatbot
+        bot = BPSChatbot()
+        # Trigger warmup explicitly in background thread
+        def warmup():
+            try:
+                _ = bot.feeder.embedder.generate_embeddings(["warmup test"])
+                print("[STARTUP] Embedding model warmup completed")
+            except Exception as e:
+                print(f"[STARTUP] Warmup failed: {e}")
+        
+        # Run warmup in background thread to not block startup
+        t = threading.Thread(target=warmup, daemon=True)
+        t.start()
+        
         yield
+        
+        # Shutdown: cleanup if needed
+        pass
 
     app = FastAPI(
         title="BPS Demak Command Center & AI Assistant API",
@@ -85,7 +107,7 @@ try:
         lifespan=lifespan
     )
 
-    # Whitelist trusted origins: local development, BPS intranet, and official portals
+# Whitelist trusted origins: local development, BPS intranet, and official portals
     ALLOWED_ORIGINS = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
