@@ -10,6 +10,7 @@ import PublicChatView from './views/public/PublicChatView.vue'
 import AdminLoginView from './views/admin/AdminLoginView.vue'
 import IngestionHubView from './views/admin/IngestionHubView.vue'
 import DataExplorerView from './views/admin/DataExplorerView.vue'
+import DataAuditView from './views/admin/DataAuditView.vue'
 import VectorObservabilityView from './views/admin/VectorObservabilityView.vue'
 import SystemLogsView from './views/admin/SystemLogsView.vue'
 
@@ -63,6 +64,12 @@ const routes = [
         name: 'AdminDataExplorer',
         component: DataExplorerView,
         meta: { title: 'Publication & Data Explorer', requiresAuth: true }
+      },
+      {
+        path: 'audit',
+        name: 'AdminDataAudit',
+        component: DataAuditView,
+        meta: { title: 'Audit Konsistensi & Blind Spot', requiresAuth: true }
       },
       {
         path: 'vector',

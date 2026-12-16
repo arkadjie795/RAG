@@ -6,23 +6,43 @@
 const TOKEN_KEY = 'bps_admin_token';
 const USER_KEY = 'bps_admin_user';
 
+function getStorage() {
+  return typeof localStorage !== 'undefined' ? localStorage : null;
+}
+
 export function getAuthToken() {
-  return localStorage.getItem(TOKEN_KEY) || '';
+  try {
+    return getStorage()?.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 export function setAuthSession(token, user) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+  try {
+    const storage = getStorage();
+    if (!storage) return;
+    if (token) storage.setItem(TOKEN_KEY, token);
+    if (user) storage.setItem(USER_KEY, JSON.stringify(user));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function clearAuthSession() {
-  localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(USER_KEY);
+  try {
+    const storage = getStorage();
+    if (!storage) return;
+    storage.removeItem(TOKEN_KEY);
+    storage.removeItem(USER_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function getCachedUser() {
-  const raw = localStorage.getItem(USER_KEY);
   try {
+    const raw = getStorage()?.getItem(USER_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -162,6 +182,14 @@ export async function stopIngestionRun() {
   return request('/api/ingestion/stop', { method: 'POST' });
 }
 
+export async function resyncPublication(publicationId, forceDownload = true) {
+  const force = Boolean(forceDownload);
+  return request(`/api/ingestion/resync/${encodeURIComponent(publicationId)}?force_download=${force}`, {
+    method: 'POST',
+    body: JSON.stringify({ force_download: force })
+  });
+}
+
 // ==========================================
 // DATA EXPLORER & PROOF OF DATA API
 // ==========================================
@@ -238,4 +266,45 @@ export async function runSearchPlayground(query, daerah = null, tahun = null, to
 
 export async function getRecentLogs(lines = 60) {
   return request(`/api/system/logs?lines=${lines}`);
+}
+
+// ==========================================
+// DATA CONSISTENCY & BLIND-SPOT AUDIT API
+// ==========================================
+
+export async function getAuditSummary() {
+  return request('/api/audit/summary');
+}
+
+export async function getAuditFindings(params = {}) {
+  return request(`/api/audit/findings${buildCleanQuery(params)}`);
+}
+
+export async function getAuditFindingDetail(findingId) {
+  return request(`/api/audit/findings/${encodeURIComponent(findingId)}`);
+}
+
+export async function triggerAuditRun() {
+  return request('/api/audit/run', { method: 'POST' });
+}
+
+export async function getAuditRunStatus() {
+  return request('/api/audit/run-status');
+}
+
+export async function updateAuditFinding(findingId, payload) {
+  return request(`/api/audit/findings/${encodeURIComponent(findingId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function getAuthorityRules(activeOnly = true) {
+  return request(`/api/audit/authority-rules${buildCleanQuery({ active_only: activeOnly })}`);
+}
+
+export async function deleteAuthorityRule(ruleId) {
+  return request(`/api/audit/authority-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE'
+  });
 }

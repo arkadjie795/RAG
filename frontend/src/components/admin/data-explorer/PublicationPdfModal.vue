@@ -26,6 +26,16 @@ const pdfStreamUrl = computed(() => {
   return getPublicationPdfUrl(props.publication.doc_id)
 })
 
+const pageNumber = computed(() => {
+  const num = Number(props.publication?.halaman)
+  return Number.isInteger(num) && num > 0 ? num : null
+})
+
+const pdfViewerUrl = computed(() => {
+  if (!pdfStreamUrl.value) return ''
+  return pageNumber.value ? `${pdfStreamUrl.value}#page=${pageNumber.value}` : pdfStreamUrl.value
+})
+
 watch(
   () => [props.open, props.publication?.doc_id],
   async ([isOpen, docId], _prev, onCleanup) => {
@@ -82,6 +92,12 @@ watch(
               <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-100 text-rose-800 border border-rose-200">
                 PDF Viewer Publikasi Asli BPS
               </span>
+              <span
+                v-if="pageNumber"
+                class="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800 border border-sky-200"
+              >
+                Hal. {{ pageNumber }}
+              </span>
               <span class="text-[11px] font-mono text-slate-500 truncate">{{ publication?.doc_id }}</span>
             </div>
             <h3 class="text-xs sm:text-sm font-extrabold text-slate-900 truncate mt-0.5">
@@ -92,8 +108,8 @@ watch(
 
         <div class="flex items-center space-x-2 shrink-0">
           <a
-            v-if="pdfAvailable && pdfStreamUrl"
-            :href="pdfStreamUrl"
+            v-if="pdfAvailable && pdfViewerUrl"
+            :href="pdfViewerUrl"
             target="_blank"
             rel="noopener noreferrer"
             class="px-3 py-1.5 rounded-lg text-xs font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition inline-flex items-center space-x-1"
@@ -152,7 +168,7 @@ watch(
 
         <iframe
           v-else
-          :src="pdfStreamUrl"
+          :src="pdfViewerUrl"
           title="PDF Viewer Publikasi BPS"
           class="w-full h-full border-0 bg-white"
         />
