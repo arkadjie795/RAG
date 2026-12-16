@@ -101,3 +101,75 @@ CREATE TABLE IF NOT EXISTS embedding_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_emb_cache_model ON embedding_cache (model_name);
+
+-- 5. Data Consistency & Blind Spot Audit Tables (Non-Destructive)
+CREATE TABLE IF NOT EXISTS data_audit_runs (
+    run_id TEXT PRIMARY KEY,
+    started_at TIMESTAMPTZ DEFAULT NOW(),
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'RUNNING',
+    trigger_type TEXT DEFAULT 'manual',
+    total_tables_scanned INTEGER DEFAULT 0,
+    total_messages_scanned INTEGER DEFAULT 0,
+    total_findings INTEGER DEFAULT 0,
+    open_findings INTEGER DEFAULT 0,
+    error_message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS data_inconsistencies (
+    finding_id TEXT PRIMARY KEY,
+    run_id TEXT REFERENCES data_audit_runs(run_id) ON DELETE CASCADE,
+    finding_fingerprint TEXT NOT NULL,
+    finding_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    indicator_key TEXT,
+    tahun TEXT,
+    kecamatan TEXT,
+    doc_id_a TEXT,
+    doc_title_a TEXT,
+    halaman_a INTEGER,
+    table_id_a TEXT,
+    table_number_a TEXT,
+    table_title_a TEXT,
+    doc_id_b TEXT,
+    doc_title_b TEXT,
+    halaman_b INTEGER,
+    table_id_b TEXT,
+    table_number_b TEXT,
+    table_title_b TEXT,
+    row_label TEXT,
+    col_label TEXT,
+    value_a TEXT,
+    value_b TEXT,
+    diff_display TEXT,
+    sample_question TEXT,
+    occurrence_count INTEGER DEFAULT 1,
+    candidate_doc_ids JSONB DEFAULT '[]'::jsonb,
+    details JSONB DEFAULT '{}'::jsonb,
+    status TEXT DEFAULT 'OPEN',
+    resolution_note TEXT DEFAULT '',
+    resolved_by TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_inconsistencies_status_type ON data_inconsistencies (status, finding_type);
+CREATE INDEX IF NOT EXISTS idx_inconsistencies_fingerprint ON data_inconsistencies (finding_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_inconsistencies_indicator_tahun ON data_inconsistencies (indicator_key, tahun);
+
+CREATE TABLE IF NOT EXISTS data_authority_rules (
+    rule_id TEXT PRIMARY KEY,
+    indicator_key TEXT NOT NULL,
+    tahun TEXT,
+    kecamatan TEXT DEFAULT 'Kabupaten Demak',
+    preferred_doc_id TEXT NOT NULL,
+    preferred_doc_title TEXT,
+    preferred_table_id TEXT,
+    reason TEXT DEFAULT '',
+    is_active BOOLEAN DEFAULT TRUE,
+    created_by TEXT,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_authority_active_indicator ON data_authority_rules (is_active, indicator_key);
