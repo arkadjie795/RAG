@@ -6,6 +6,7 @@ __pycache__/
 .Python
 .pytest_cache/
 .superpowers/
+.worktrees/
 
 # Environments
 .env
