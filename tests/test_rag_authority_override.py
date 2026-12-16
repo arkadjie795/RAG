@@ -325,6 +325,8 @@ def test_rag_feeder_doc_only_rule_picks_matching_table_and_preserves_leadership(
     monkeypatch.setattr(settings, "DB_CONNECTION", "pgsql", raising=False)
     monkeypatch.setattr(bot_config, "INCLUDE_FULL_TABLE_JSON", False, raising=False)
 
+    full_fetched_ids = []
+
     def handler(sql, params):
         if "FROM data_authority_rules" in sql:
             return [(
@@ -332,19 +334,19 @@ def test_rag_feeder_doc_only_rule_picks_matching_table_and_preserves_leadership(
                 "pub_2025", "Kesra 2025", None,
                 "Publikasi terbaru", True, "admin",
             )]
-        if "FROM statistical_tables" in sql and params == ("pub_2025",):
+        if "FROM statistical_tables" in sql and "WHERE doc_id = %s" in sql and params == ("pub_2025",):
             return [
-                (
-                    "tbl_ipm", "pub_2025", "Kesra 2025", "Tabel 2.1",
-                    "Indeks Pembangunan Manusia 2024", 20, "Kabupaten Demak", "2024",
-                    "Indeks", "BPS", ["Tahun", "IPM"], [{"Tahun": "2024", "IPM": "74,1"}],
-                ),
-                (
+                ("tbl_ipm", "Indeks Pembangunan Manusia 2024", "2024", 20),
+                ("tbl_tpt", "Tingkat Pengangguran Terbuka 2024", "2024", 61),
+            ]
+        if "FROM statistical_tables" in sql and "WHERE table_id = %s" in sql:
+            full_fetched_ids.append(params[0])
+            if params == ("tbl_tpt",):
+                return [(
                     "tbl_tpt", "pub_2025", "Kesra 2025", "Tabel 3.2",
                     "Tingkat Pengangguran Terbuka 2024", 61, "Kabupaten Demak", "2024",
                     "Persen", "BPS", ["Tahun", "TPT"], [{"Tahun": "2024", "TPT": "4,75%"}],
-                ),
-            ]
+                )]
         return []
 
     monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", _make_routing_db(handler))
@@ -356,4 +358,167 @@ def test_rag_feeder_doc_only_rule_picks_matching_table_and_preserves_leadership(
     assert out["chunks"][1]["is_authoritative"] is True
     assert out["chunks"][1]["table_id"] == "tbl_tpt"
     assert "4,75%" in out["chunks"][1]["konten_lengkap"]
+    assert full_fetched_ids == ["tbl_tpt"]
+
+
+def test_rag_feeder_doc_only_rule_returns_none_when_no_table_matches_indicator(monkeypatch):
+    monkeypatch.setattr(settings, "DB_CONNECTION", "pgsql", raising=False)
+    monkeypatch.setattr(bot_config, "INCLUDE_FULL_TABLE_JSON", False, raising=False)
+
+    full_fetched_ids = []
+
+    def handler(sql, params):
+        if "FROM data_authority_rules" in sql:
+            return [(
+                "rule_doc_only_nomatch", "tpt", "2024", "Kabupaten Demak",
+                "pub_2025", "Demak Dalam Angka 2025", None,
+                "Publikasi terbaru", True, "admin",
+            )]
+        if "FROM statistical_tables" in sql and "WHERE doc_id = %s" in sql and params == ("pub_2025",):
+            return [
+                ("tbl_ch1_1", "Luas Wilayah Menurut Kecamatan 2024", "2024", 5),
+                ("tbl_ch1_2", "Tinggi Wilayah dan Jarak ke Ibukota 2024", "2024", 7),
+                ("tbl_ch2_1", "Indeks Pembangunan Manusia 2024", "2024", 20),
+            ]
+        if "FROM statistical_tables" in sql and "WHERE table_id = %s" in sql:
+            full_fetched_ids.append(params[0])
+        return []
+
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", _make_routing_db(handler))
+
+    old_chunk = {
+        "chunk_id": "chunk_old",
+        "score": 0.025,
+        "representasi_teks": "TPT Demak 2024: 5,01%",
+        "metadata": {
+            "dokumen_id": "pub_2024",
+            "dokumen_sumber": "Demak Dalam Angka 2024",
+            "tahun": "2024",
+            "halaman": "50",
+            "daerah": "Kabupaten Demak",
+            "tipe_konten": "tabel_baris",
+            "judul_tabel": "TPT Kabupaten Demak",
+        },
+    }
+    feeder = _make_feeder([old_chunk])
+
+    assert feeder._load_authoritative_table_row({
+        "indicator_key": "tpt",
+        "tahun": "2024",
+        "preferred_doc_id": "pub_2025",
+        "preferred_table_id": None,
+    }) is None
+    assert full_fetched_ids == []
+
+    out = feeder.feed_context("Berapa TPT Kabupaten Demak 2024?", tahun="2024")
+    assert out["total_retrieved"] == 1
+    assert out["chunks"][0]["chunk_id"] == "chunk_old"
+    assert not out["chunks"][0].get("is_authoritative")
+    assert "[SUMBER RESMI PRIORITAS ADMIN BPS]" not in out["context_text"]
+
+
+def test_rag_feeder_doc_only_rule_selects_matching_table_past_index_15(monkeypatch):
+    monkeypatch.setattr(settings, "DB_CONNECTION", "pgsql", raising=False)
+    monkeypatch.setattr(bot_config, "INCLUDE_FULL_TABLE_JSON", False, raising=False)
+
+    doc_queries = []
+    full_fetched_ids = []
+
+    early_tables = [
+        (f"tbl_ch1_{i}", f"Tabel Bab 1 Nomor {i} Kondisi Geografis", "2024", i + 1)
+        for i in range(20)
+    ]
+    all_meta_rows = early_tables + [
+        ("tbl_late_tpt", "Tingkat Pengangguran Terbuka Kabupaten Demak", "2024", 185),
+        ("tbl_late_other", "Produksi Padi Menurut Kecamatan", "2024", 210),
+    ]
+
+    def handler(sql, params):
+        if "FROM data_authority_rules" in sql:
+            return [(
+                "rule_doc_large", "tpt", "2024", "Kabupaten Demak",
+                "pub_dda_2025", "Demak Dalam Angka 2025", None,
+                "Publikasi lengkap 100+ tabel", True, "admin",
+            )]
+        if "FROM statistical_tables" in sql and "WHERE doc_id = %s" in sql and params == ("pub_dda_2025",):
+            doc_queries.append(sql)
+            return all_meta_rows
+        if "FROM statistical_tables" in sql and "WHERE table_id = %s" in sql:
+            full_fetched_ids.append(params[0])
+            if params == ("tbl_late_tpt",):
+                return [(
+                    "tbl_late_tpt", "pub_dda_2025", "Demak Dalam Angka 2025", "Tabel 4.12",
+                    "Tingkat Pengangguran Terbuka Kabupaten Demak", 185, "Kabupaten Demak", "2024",
+                    "Persen", "BPS", ["Tahun", "TPT"], [{"Tahun": "2024", "TPT": "4,60%"}],
+                )]
+        return []
+
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", _make_routing_db(handler))
+    feeder = _make_feeder([])
+
+    out = feeder.feed_context("Berapa TPT Demak 2024?", tahun="2024")
+
+    assert len(doc_queries) == 1
+    assert "LIMIT 15" not in doc_queries[0].upper()
+    assert full_fetched_ids == ["tbl_late_tpt"]
+    assert out["total_retrieved"] == 1
+    assert out["chunks"][0]["is_authoritative"] is True
+    assert out["chunks"][0]["table_id"] == "tbl_late_tpt"
+    assert "4,60%" in out["chunks"][0]["konten_lengkap"]
+
+
+def test_rag_feeder_pinned_citations_match_without_dokumen_sumber_metadata(monkeypatch):
+    monkeypatch.setattr(settings, "DB_CONNECTION", "pgsql", raising=False)
+    monkeypatch.setattr(bot_config, "INCLUDE_FULL_TABLE_JSON", False, raising=False)
+
+    old_chunk = {
+        "chunk_id": "chunk_old",
+        "score": 0.032,
+        "representasi_teks": "TPT Demak 2024: 5,01%",
+        "metadata": {
+            "dokumen_id": "pub_2024",
+            "dokumen_sumber": "Demak Dalam Angka 2024",
+            "tahun": "2024",
+            "halaman": "50",
+            "daerah": "Kabupaten Demak",
+            "tipe_konten": "tabel_baris",
+            "judul_tabel": "TPT Kabupaten Demak",
+            "tabel_id": "tbl_2024_tpt",
+        },
+    }
+    preferred_chunk_no_doc_title = {
+        "chunk_id": "chunk_new_no_title",
+        "score": 0.012,
+        "representasi_teks": "TPT Demak 2024 (Revisi): 4,75%",
+        "metadata": {
+            "dokumen_id": "pub_2025",
+            "tahun": "2025",
+            "halaman": "61",
+            "daerah": "Kabupaten Demak",
+            "tipe_konten": "tabel_baris",
+            "judul_tabel": "TPT Kabupaten Demak",
+            "tabel_id": "tbl_2025_tpt",
+        },
+    }
+
+    def handler(sql, params):
+        if "FROM data_authority_rules" in sql:
+            return [(
+                "rule_tpt_2024", "tpt", "2024", "Kabupaten Demak",
+                "pub_2025", "Publikasi BPS", "tbl_2025_tpt",
+                "Revisi resmi", True, "admin",
+            )]
+        return []
+
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", _make_routing_db(handler))
+    feeder = _make_feeder([old_chunk, preferred_chunk_no_doc_title])
+
+    out = feeder.feed_context("Berapa TPT Demak 2024?", tahun="2024")
+
+    assert [c["chunk_id"] for c in out["chunks"]] == ["chunk_new_no_title", "chunk_old"]
+    assert out["chunks"][0]["dokumen_sumber"] == "Publikasi BPS"
+    assert out["citations"][0]["dokumen"] == "Publikasi BPS"
+    assert out["citations"][0]["doc_id"] == "pub_2025"
+    assert out["citations"][0].get("is_authoritative") is True
+
 

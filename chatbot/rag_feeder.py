@@ -416,77 +416,28 @@ class RAGFeeder:
         matched.sort(key=lambda item: item[0], reverse=True)
         return [rule for _, rule in matched]
 
-    def _load_authoritative_table_row(self, rule: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """
-        Loads a single authoritative table row from `statistical_tables` for a rule
-        when retrieval did not include it in top-K. Returns None on missing/deleted
-        table or DB error.
-        """
-        pref_table_id = str(rule.get("preferred_table_id") or "").strip()
-        pref_doc_id = str(rule.get("preferred_doc_id") or "").strip()
-        if not pref_table_id and not pref_doc_id:
-            return None
-
-        try:
-            with get_db_cursor() as cur:
-                if pref_table_id:
-                    cur.execute(
-                        """
-                        SELECT table_id, doc_id, doc_title, table_number, table_title,
-                               halaman, kecamatan, tahun, satuan, sumber, kolom, records
-                        FROM statistical_tables
-                        WHERE table_id = %s
-                        LIMIT 1;
-                        """,
-                        (pref_table_id,),
-                    )
-                    rows = cur.fetchall()
-                else:
-                    cur.execute(
-                        """
-                        SELECT table_id, doc_id, doc_title, table_number, table_title,
-                               halaman, kecamatan, tahun, satuan, sumber, kolom, records
-                        FROM statistical_tables
-                        WHERE doc_id = %s
-                        ORDER BY halaman ASC, table_id ASC
-                        LIMIT 15;
-                        """,
-                        (pref_doc_id,),
-                    )
-                    rows = cur.fetchall()
-        except Exception as e:
-            logger.debug(f"[RAGFeeder] Authoritative table load skipped: {e}")
-            return None
-
+    def _fetch_table_row_by_id(self, cur: Any, table_id: str) -> Optional[Dict[str, Any]]:
+        """Fetches and validates a single `statistical_tables` row by `table_id`."""
+        cur.execute(
+            """
+            SELECT table_id, doc_id, doc_title, table_number, table_title,
+                   halaman, kecamatan, tahun, satuan, sumber, kolom, records
+            FROM statistical_tables
+            WHERE table_id = %s
+            LIMIT 1;
+            """,
+            (table_id,),
+        )
+        rows = cur.fetchall()
         if not rows:
             return None
-
-        rule_indicator = str(rule.get("indicator_key") or "").strip().lower()
-        rule_tahun = str(rule.get("tahun") or "").strip()
-
-        best_row = None
-        best_score = (-1, -1)
-        for row in rows:
-            if not row or len(row) < 12:
-                continue
-            kolom = self._parse_json_list(row[10])
-            records = self._parse_json_list(row[11])
-            if not kolom or not records:
-                continue
-            row_ind = normalize_indicator_key(str(row[4] or ""))
-            row_tahun = str(row[7] or "").strip()
-            score = (
-                1 if (rule_indicator and row_ind == rule_indicator) else 0,
-                1 if (rule_tahun and row_tahun == rule_tahun) else 0,
-            )
-            if score > best_score:
-                best_score = score
-                best_row = (row, kolom, records)
-
-        if not best_row:
+        row = rows[0]
+        if not row or len(row) < 12:
             return None
-
-        row, kolom, records = best_row
+        kolom = self._parse_json_list(row[10])
+        records = self._parse_json_list(row[11])
+        if not kolom or not records:
+            return None
         return {
             "table_id": row[0],
             "doc_id": row[1],
@@ -501,6 +452,92 @@ class RAGFeeder:
             "kolom": kolom,
             "records": records,
         }
+
+    def _load_authoritative_table_row(self, rule: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """
+        Loads a single authoritative table row from `statistical_tables` for a rule
+        when retrieval did not include it in top-K. Returns None on missing/deleted
+        table, no indicator match for doc-only rules, or DB error.
+        """
+        pref_table_id = str(rule.get("preferred_table_id") or "").strip()
+        pref_doc_id = str(rule.get("preferred_doc_id") or "").strip()
+        if not pref_table_id and not pref_doc_id:
+            return None
+
+        try:
+            with get_db_cursor() as cur:
+                if pref_table_id:
+                    return self._fetch_table_row_by_id(cur, pref_table_id)
+
+                rule_indicator = str(rule.get("indicator_key") or "").strip().lower()
+                if not rule_indicator:
+                    return None
+                rule_tahun = str(rule.get("tahun") or "").strip()
+                ind_phrase = rule_indicator.replace("_", " ").strip()
+                phrase_pattern = (
+                    re.compile(rf"\b{re.escape(ind_phrase)}\b")
+                    if ind_phrase
+                    else None
+                )
+
+                cur.execute(
+                    """
+                    SELECT table_id, table_title, tahun, halaman
+                    FROM statistical_tables
+                    WHERE doc_id = %s
+                    ORDER BY halaman ASC, table_id ASC;
+                    """,
+                    (pref_doc_id,),
+                )
+                meta_rows = cur.fetchall()
+                if not meta_rows:
+                    return None
+
+                scored_candidates: List[Tuple[Tuple[int, int], str]] = []
+                for mrow in meta_rows:
+                    if not mrow or len(mrow) < 4:
+                        continue
+                    cand_table_id = str(mrow[0] or "").strip()
+                    if not cand_table_id:
+                        continue
+                    table_title = str(mrow[1] or "")
+                    row_tahun = str(mrow[2] or "").strip()
+                    row_ind = normalize_indicator_key(table_title)
+
+                    ind_score = 0
+                    if row_ind == rule_indicator:
+                        ind_score = 2
+                    elif phrase_pattern is not None:
+                        norm_title = re.sub(r"[_\s]+", " ", table_title.lower())
+                        if phrase_pattern.search(norm_title):
+                            ind_score = 1
+
+                    if ind_score <= 0:
+                        continue
+
+                    year_score = 1 if (rule_tahun and row_tahun == rule_tahun) else 0
+                    scored_candidates.append(((ind_score, year_score), cand_table_id))
+
+                if not scored_candidates:
+                    return None
+
+                scored_candidates.sort(key=lambda item: item[0], reverse=True)
+                for _, winning_table_id in scored_candidates:
+                    loaded = self._fetch_table_row_by_id(cur, winning_table_id)
+                    if loaded is not None:
+                        return loaded
+                return None
+        except Exception as e:
+            logger.debug(f"[RAGFeeder] Authoritative table load skipped: {e}")
+            return None
+
+    @staticmethod
+    def _build_citation_key(dokumen: Any, halaman: Any, judul_tabel: Any) -> str:
+        """Builds a consistent citation key across blocks and citations."""
+        doc_label = str(dokumen or "").strip() or "Publikasi BPS"
+        hal_label = "-" if halaman is None or str(halaman).strip() == "" else str(halaman)
+        title_label = str(judul_tabel or "")
+        return f"{doc_label}_{hal_label}_{title_label}"
 
     def _inject_authoritative_blocks(
         self,
@@ -612,7 +649,7 @@ class RAGFeeder:
                         "authority_rule_id": rule.get("rule_id"),
                     })
 
-                    cit_key = f"{eff_doc_title}_{eff_halaman}_{eff_table_title}"
+                    cit_key = self._build_citation_key(eff_doc_title, eff_halaman, eff_table_title)
                     if cit_key not in seen_citations:
                         seen_citations.add(cit_key)
                         link = ""
@@ -649,13 +686,21 @@ class RAGFeeder:
         ordered_blocks = leadership_blocks + synthetic_blocks + pinned_blocks + unpinned_blocks
 
         pinned_cit_keys = {
-            f"{retrieval_blocks[i].get('dokumen_sumber')}_{retrieval_blocks[i].get('halaman')}_{retrieval_blocks[i].get('judul_tabel')}"
+            self._build_citation_key(
+                retrieval_blocks[i].get("dokumen_sumber"),
+                retrieval_blocks[i].get("halaman"),
+                retrieval_blocks[i].get("judul_tabel"),
+            )
             for i in pinned_indices
         }
         pinned_citations: List[Dict[str, Any]] = []
         remaining_citations: List[Dict[str, Any]] = []
         for cit in retrieval_citations:
-            c_key = f"{cit.get('dokumen')}_{cit.get('halaman')}_{cit.get('judul_tabel')}"
+            c_key = self._build_citation_key(
+                cit.get("dokumen"),
+                cit.get("halaman"),
+                cit.get("judul_tabel"),
+            )
             if c_key in pinned_cit_keys:
                 cit_copy = dict(cit)
                 cit_copy["is_authoritative"] = True
@@ -826,26 +871,31 @@ class RAGFeeder:
             doc_id = meta.get("dokumen_id") or res.get("doc_id")
             table_id = meta.get("tabel_id") or res.get("table_id")
             doc_title = meta.get("dokumen_sumber")
+            eff_doc_title = str(doc_title or "").strip() or "Publikasi BPS"
+            eff_halaman = meta.get("halaman", "-")
+            if eff_halaman is None or str(eff_halaman).strip() == "":
+                eff_halaman = "-"
+            eff_judul_tabel = meta.get("judul_tabel") or ""
 
             block_info = {
                 "chunk_id": res.get("chunk_id"),
                 "score": score,
                 "doc_id": doc_id or "",
                 "table_id": table_id or "",
-                "dokumen_sumber": meta.get("dokumen_sumber", "Publikasi BPS"),
+                "dokumen_sumber": eff_doc_title,
                 "tahun": meta.get("tahun", "-"),
-                "halaman": meta.get("halaman", "-"),
+                "halaman": eff_halaman,
                 "daerah": meta.get("daerah", "Kabupaten Demak"),
                 "kategori": meta.get("kategori", "-"),
                 "tipe_konten": tipe_konten,
-                "judul_tabel": meta.get("judul_tabel", ""),
+                "judul_tabel": eff_judul_tabel,
                 "representasi_teks": res.get("representasi_teks", ""),
                 "konten_lengkap": full_content,
                 "file_json_tabel": table_json_path
             }
             enriched_blocks.append(block_info)
 
-            cit_key = f"{meta.get('dokumen_sumber')}_{meta.get('halaman')}_{meta.get('judul_tabel')}"
+            cit_key = self._build_citation_key(eff_doc_title, eff_halaman, eff_judul_tabel)
             if cit_key not in seen_citations:
                 seen_citations.add(cit_key)
                 # Coba lookup link: prioritas doc_id, lalu title
@@ -855,10 +905,10 @@ class RAGFeeder:
                 elif doc_title and doc_title in link_map:
                     link = link_map[doc_title]
                 citations.append({
-                    "dokumen": meta.get("dokumen_sumber", "BPS"),
+                    "dokumen": eff_doc_title,
                     "tahun": meta.get("tahun", "-"),
-                    "halaman": meta.get("halaman", "-"),
-                    "judul_tabel": meta.get("judul_tabel", ""),
+                    "halaman": eff_halaman,
+                    "judul_tabel": eff_judul_tabel,
                     "tipe": tipe_konten,
                     "doc_id": doc_id or "",
                     "link_publikasi": link
