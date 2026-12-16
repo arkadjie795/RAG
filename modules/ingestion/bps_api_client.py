@@ -187,11 +187,18 @@ class BPSWebApiClient:
             )
             parsed = self._extract_list_page(payload)
             items = parsed.get("items") or []
-            title_norm = str(title).strip().lower()
+            pub_id_norm = str(publication_id or "").strip()
+            title_norm = " ".join(str(title).split()).lower()
             matched = next(
-                (it for it in items if str(it.get("title", "")).strip().lower() == title_norm and it.get("pdf")),
+                (
+                    it for it in items
+                    if it.get("pdf") and (
+                        (pub_id_norm and str(it.get("pub_id") or it.get("publication_id") or "").strip() == pub_id_norm)
+                        or " ".join(str(it.get("title", "")).split()).lower() == title_norm
+                    )
+                ),
                 None,
-            ) or (items[0] if items and items[0].get("pdf") else None)
+            )
             if matched:
                 return {
                     "publication_id": publication_id,

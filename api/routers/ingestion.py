@@ -334,6 +334,7 @@ def resync_publication(
     _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """Triggers targeted re-sync & re-embed for a single publication. Requires Admin Auth."""
+    publication_id = publication_id.strip()
     effective_force = req.force_download if (req is not None and req.force_download is not None) else force_download
 
     with job_manager.lock:

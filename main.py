@@ -544,32 +544,31 @@ class BPSPipelineOrchestrator:
         pg_rec: Optional[Dict[str, Any]] = None
         if getattr(settings, "DB_CONNECTION", "").lower() in ("pgsql", "postgres", "postgresql"):
             try:
-                from config.database import get_db_connection
-                with get_db_connection() as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            SELECT publication_id, title, release_date, category, pdf_url,
-                                   local_file_path, file_size_bytes, download_status, extraction_status
-                            FROM publications
-                            WHERE publication_id = %s
-                            LIMIT 1;
-                            """,
-                            (publication_id,),
-                        )
-                        row = cur.fetchone()
-                        if row:
-                            pg_rec = {
-                                "publication_id": row[0],
-                                "title": row[1],
-                                "release_date": row[2],
-                                "category": row[3],
-                                "pdf_url": row[4],
-                                "local_file_path": row[5],
-                                "file_size_bytes": row[6],
-                                "download_status": row[7],
-                                "extraction_status": row[8],
-                            }
+                from config.database import get_db_cursor
+                with get_db_cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT publication_id, title, release_date, category, pdf_url,
+                               local_file_path, file_size_bytes, download_status, extraction_status
+                        FROM publications
+                        WHERE publication_id = %s
+                        LIMIT 1;
+                        """,
+                        (publication_id,),
+                    )
+                    row = cur.fetchone()
+                    if row:
+                        pg_rec = {
+                            "publication_id": row[0],
+                            "title": row[1],
+                            "release_date": row[2],
+                            "category": row[3],
+                            "pdf_url": row[4],
+                            "local_file_path": row[5],
+                            "file_size_bytes": row[6],
+                            "download_status": row[7],
+                            "extraction_status": row[8],
+                        }
             except Exception as exc:
                 logger.warning(f"[PostgreSQL] Failed lookup for publication [{publication_id}]: {exc}")
 
@@ -712,14 +711,12 @@ class BPSPipelineOrchestrator:
 
         if pub_meta.get("pdf_url") and getattr(settings, "DB_CONNECTION", "").lower() in ("pgsql", "postgres", "postgresql"):
             try:
-                from config.database import get_db_connection
-                with get_db_connection() as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "UPDATE publications SET pdf_url = %s, updated_at = NOW() WHERE publication_id = %s;",
-                            (pub_meta["pdf_url"], publication_id),
-                        )
-                        conn.commit()
+                from config.database import get_db_cursor
+                with get_db_cursor(commit=True) as cur:
+                    cur.execute(
+                        "UPDATE publications SET pdf_url = %s, updated_at = NOW() WHERE publication_id = %s;",
+                        (pub_meta["pdf_url"], publication_id),
+                    )
             except Exception as exc:
                 logger.debug(f"[Resync] Non-fatal error updating pdf_url in PostgreSQL for [{publication_id}]: {exc}")
 

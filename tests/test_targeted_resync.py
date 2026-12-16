@@ -100,123 +100,237 @@ def test_download_publication_pdf_force_preserves_existing_on_invalid_payload(tm
     assert not existing_path.with_suffix(".pdf.tmp").exists()
 
 
+@contextmanager
+def _preserve_job_manager_state():
+    jm = ingestion_router.job_manager
+    with jm.lock:
+        snapshot = {
+            "status": jm.status,
+            "mode": jm.mode,
+            "job_id": jm.job_id,
+            "progress_pct": jm.progress_pct,
+            "current_phase": jm.current_phase,
+            "processed_items": jm.processed_items,
+            "total_items": jm.total_items,
+            "error_message": jm.error_message,
+            "started_at": jm.started_at,
+            "finished_at": jm.finished_at,
+            "cancel_requested": jm.cancel_requested,
+            "recent_logs": list(jm.recent_logs),
+        }
+    try:
+        yield jm
+    finally:
+        with jm.lock:
+            for k, v in snapshot.items():
+                setattr(jm, k, v)
+
+
+def test_fetch_publication_detail_hex_id_exact_match(tmp_path):
+    registry = PublicationRegistry(db_path=tmp_path / "reg_hex.sqlite")
+    client = BPSWebApiClient(registry=registry, target_dir=tmp_path / "pdfs")
+    hex_id = "0123456789abcdef01234567"
+
+    called_paths = []
+
+    def fake_get_json(path, **kwargs):
+        called_paths.append(path)
+        return {
+            "status": "OK",
+            "data": {
+                "pub_id": hex_id,
+                "title": "Kabupaten Demak Dalam Angka 2026",
+                "rl_date": "2026-02-28",
+                "subj": "Statistik Daerah",
+                "pdf": "https://webapi.bps.go.id/mock/fresh.pdf",
+                "size": "4.2 MB",
+            },
+        }
+
+    client._get_api_json = fake_get_json
+    detail = client.fetch_publication_detail(publication_id=hex_id, title="Old Title")
+    assert detail is not None
+    assert detail["publication_id"] == hex_id
+    assert detail["pdf_url"] == "https://webapi.bps.go.id/mock/fresh.pdf"
+    assert detail["title"] == "Kabupaten Demak Dalam Angka 2026"
+    assert called_paths == [f"view/model/publication/domain/{client.domain_id}/id/{hex_id}"]
+
+
+def test_fetch_publication_detail_exact_title_match(tmp_path):
+    registry = PublicationRegistry(db_path=tmp_path / "reg_title.sqlite")
+    client = BPSWebApiClient(registry=registry, target_dir=tmp_path / "pdfs")
+
+    client._get_api_json = lambda path, **kwargs: {
+        "status": "OK",
+        "data": [
+            {"page": 1, "pages": 1, "total": 2},
+            [
+                {
+                    "pub_id": "other-id-1",
+                    "title": "Publikasi Lain yang Muncul Pertama",
+                    "pdf": "https://webapi.bps.go.id/mock/wrong.pdf",
+                },
+                {
+                    "pub_id": "other-id-2",
+                    "title": "Statistik   Kesejahteraan Rakyat Demak 2025",
+                    "rl_date": "2025-11-10",
+                    "subj": "Sosial",
+                    "pdf": "https://webapi.bps.go.id/mock/exact_title.pdf",
+                },
+            ],
+        ],
+    }
+
+    detail = client.fetch_publication_detail(
+        publication_id="2025_11_10_stat_kesra",
+        title="statistik kesejahteraan rakyat demak 2025",
+    )
+    assert detail is not None
+    assert detail["publication_id"] == "2025_11_10_stat_kesra"
+    assert detail["pdf_url"] == "https://webapi.bps.go.id/mock/exact_title.pdf"
+
+
+def test_fetch_publication_detail_returns_none_without_exact_match(tmp_path):
+    registry = PublicationRegistry(db_path=tmp_path / "reg_nomatch.sqlite")
+    client = BPSWebApiClient(registry=registry, target_dir=tmp_path / "pdfs")
+
+    # Even when keyword search returns items[0] with a valid PDF, unverified results MUST return None
+    client._get_api_json = lambda path, **kwargs: {
+        "status": "OK",
+        "data": [
+            {"page": 1, "pages": 1, "total": 1},
+            [
+                {
+                    "pub_id": "unrelated-pub-999",
+                    "title": "Publikasi Lain yang Mirip Kata Kuncinya",
+                    "pdf": "https://webapi.bps.go.id/mock/unrelated.pdf",
+                }
+            ],
+        ],
+    }
+
+    detail = client.fetch_publication_detail(
+        publication_id="local-slug-pub-001",
+        title="Kecamatan Wedung Dalam Angka 2025",
+    )
+    assert detail is None
+
+
 def test_resync_endpoint_requires_auth_and_returns_404_for_unknown_pub(monkeypatch):
     client = TestClient(app)
 
-    # Ensure job_manager is not stuck RUNNING from other tests
-    with ingestion_router.job_manager.lock:
-        ingestion_router.job_manager.status = "IDLE"
+    with _preserve_job_manager_state() as jm:
+        with jm.lock:
+            jm.status = "IDLE"
 
-    monkeypatch.setattr(ingestion_router, "_publication_exists", lambda pub_id: False)
+        monkeypatch.setattr(ingestion_router, "_publication_exists", lambda pub_id: False)
 
-    # Unauthenticated -> 401
-    unauth = client.post("/api/ingestion/resync/unknown-pub-999")
-    assert unauth.status_code == 401
+        # Unauthenticated -> 401
+        unauth = client.post("/api/ingestion/resync/unknown-pub-999")
+        assert unauth.status_code == 401
 
-    # Invalid token -> 403
-    bad_auth = client.post(
-        "/api/ingestion/resync/unknown-pub-999",
-        headers={"Authorization": "Bearer invalid_token_xyz"},
-    )
-    assert bad_auth.status_code == 403
+        # Invalid token -> 403
+        bad_auth = client.post(
+            "/api/ingestion/resync/unknown-pub-999",
+            headers={"Authorization": "Bearer invalid_token_xyz"},
+        )
+        assert bad_auth.status_code == 403
 
-    # Authenticated with unknown pub_id -> 404
-    not_found = client.post(
-        "/api/ingestion/resync/unknown-pub-999",
-        headers={"Authorization": "Bearer dev_token_bps_3321"},
-    )
-    assert not_found.status_code == 404
+        # Authenticated with unknown pub_id -> 404
+        not_found = client.post(
+            "/api/ingestion/resync/unknown-pub-999",
+            headers={"Authorization": "Bearer dev_token_bps_3321"},
+        )
+        assert not_found.status_code == 404
 
 
 def test_resync_endpoint_returns_409_when_ingestion_running():
     client = TestClient(app)
-    with ingestion_router.job_manager.lock:
-        prev_status = ingestion_router.job_manager.status
-        ingestion_router.job_manager.status = "RUNNING"
-    try:
+    with _preserve_job_manager_state() as jm:
+        with jm.lock:
+            jm.status = "RUNNING"
         resp = client.post(
             "/api/ingestion/resync/pub-123",
             headers={"Authorization": "Bearer dev_token_bps_3321"},
         )
         assert resp.status_code == 409
-    finally:
-        with ingestion_router.job_manager.lock:
-            ingestion_router.job_manager.status = prev_status
 
 
 def test_resync_endpoint_runs_background_task_and_finishes_cleanly(monkeypatch):
     client = TestClient(app)
-    with ingestion_router.job_manager.lock:
-        ingestion_router.job_manager.status = "IDLE"
+    with _preserve_job_manager_state() as jm:
+        with jm.lock:
+            jm.status = "IDLE"
 
-    monkeypatch.setattr(ingestion_router, "_publication_exists", lambda pub_id: pub_id == "pub-123")
+        monkeypatch.setattr(ingestion_router, "_publication_exists", lambda pub_id: pub_id == "pub-123")
 
-    calls = []
+        calls = []
 
-    class FakeOrchestrator:
-        def resync_single_publication(self, publication_id, force_download=True, progress_callback=None):
-            calls.append((publication_id, force_download))
-            if progress_callback:
-                progress_callback(phase="Ekstraksi target...", progress=70, processed=0, total=1, log_msg="OK")
-            return {"status": "SUCCESS", "dokumen_id": publication_id, "total_tables": 2, "total_chunks": 4}
+        class FakeOrchestrator:
+            def resync_single_publication(self, publication_id, force_download=True, progress_callback=None):
+                calls.append((publication_id, force_download))
+                if progress_callback:
+                    progress_callback(phase="Ekstraksi target...", progress=70, processed=0, total=1, log_msg="OK")
+                return {"status": "SUCCESS", "dokumen_id": publication_id, "total_tables": 2, "total_chunks": 4}
 
-    import main as main_module
-    monkeypatch.setattr(main_module, "BPSPipelineOrchestrator", FakeOrchestrator)
+        import main as main_module
+        monkeypatch.setattr(main_module, "BPSPipelineOrchestrator", FakeOrchestrator)
 
-    resp = client.post(
-        "/api/ingestion/resync/pub-123?force_download=false",
-        headers={"Authorization": "Bearer dev_token_bps_3321"},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["publication_id"] == "pub-123"
-    assert body["force_download"] is False
-    assert calls == [("pub-123", False)]
-    assert ingestion_router.job_manager.status == "COMPLETED"
+        resp = client.post(
+            "/api/ingestion/resync/pub-123?force_download=false",
+            headers={"Authorization": "Bearer dev_token_bps_3321"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["publication_id"] == "pub-123"
+        assert body["force_download"] is False
+        assert calls == [("pub-123", False)]
+        assert jm.status == "COMPLETED"
 
-    # Also verify error path resets job_manager to FAILED cleanly
-    class FailingOrchestrator:
-        def resync_single_publication(self, publication_id, force_download=True, progress_callback=None):
-            return {"status": "DOWNLOAD_FAILED", "publication_id": publication_id, "error": "upstream 502"}
+        # Also verify error path resets job_manager to FAILED cleanly
+        class FailingOrchestrator:
+            def resync_single_publication(self, publication_id, force_download=True, progress_callback=None):
+                return {"status": "DOWNLOAD_FAILED", "publication_id": publication_id, "error": "upstream 502"}
 
-    monkeypatch.setattr(main_module, "BPSPipelineOrchestrator", FailingOrchestrator)
-    resp_fail = client.post(
-        "/api/ingestion/resync/pub-123",
-        headers={"Authorization": "Bearer dev_token_bps_3321"},
-    )
-    assert resp_fail.status_code == 200
-    assert ingestion_router.job_manager.status == "FAILED"
-    assert "upstream 502" in (ingestion_router.job_manager.error_message or "")
+        monkeypatch.setattr(main_module, "BPSPipelineOrchestrator", FailingOrchestrator)
+        resp_fail = client.post(
+            "/api/ingestion/resync/pub-123",
+            headers={"Authorization": "Bearer dev_token_bps_3321"},
+        )
+        assert resp_fail.status_code == 200
+        assert jm.status == "FAILED"
+        assert "upstream 502" in (jm.error_message or "")
 
 
 def test_resync_endpoint_accepts_json_body_force_download(monkeypatch):
     client = TestClient(app)
-    with ingestion_router.job_manager.lock:
-        ingestion_router.job_manager.status = "IDLE"
+    with _preserve_job_manager_state() as jm:
+        with jm.lock:
+            jm.status = "IDLE"
 
-    monkeypatch.setattr(ingestion_router, "_publication_exists", lambda pub_id: pub_id == "pub-456")
+        monkeypatch.setattr(ingestion_router, "_publication_exists", lambda pub_id: pub_id == "pub-456")
 
-    calls = []
+        calls = []
 
-    class FakeOrchestrator:
-        def resync_single_publication(self, publication_id, force_download=True, progress_callback=None):
-            calls.append((publication_id, force_download))
-            return {"status": "SUCCESS", "dokumen_id": publication_id, "total_tables": 1, "total_chunks": 2}
+        class FakeOrchestrator:
+            def resync_single_publication(self, publication_id, force_download=True, progress_callback=None):
+                calls.append((publication_id, force_download))
+                return {"status": "SUCCESS", "dokumen_id": publication_id, "total_tables": 1, "total_chunks": 2}
 
-    import main as main_module
-    monkeypatch.setattr(main_module, "BPSPipelineOrchestrator", FakeOrchestrator)
+        import main as main_module
+        monkeypatch.setattr(main_module, "BPSPipelineOrchestrator", FakeOrchestrator)
 
-    resp = client.post(
-        "/api/ingestion/resync/pub-456",
-        json={"force_download": False},
-        headers={"Authorization": "Bearer dev_token_bps_3321"},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["publication_id"] == "pub-456"
-    assert body["force_download"] is False
-    assert calls == [("pub-456", False)]
-    assert ingestion_router.job_manager.status == "COMPLETED"
+        resp = client.post(
+            "/api/ingestion/resync/%20pub-456%20",
+            json={"force_download": False},
+            headers={"Authorization": "Bearer dev_token_bps_3321"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["publication_id"] == "pub-456"
+        assert body["force_download"] is False
+        assert calls == [("pub-456", False)]
+        assert jm.status == "COMPLETED"
 
 
 def test_publication_exists_checks_sqlite_registry_fallback(tmp_path, monkeypatch):
