@@ -196,6 +196,22 @@ def _extract_table_rows(table: Dict[str, Any]) -> Tuple[List[str], List[Tuple[st
     return value_cols, extracted_list
 
 
+def _effective_table_kecamatan(table: Dict[str, Any]) -> str:
+    """
+    Resolves effective kecamatan for a table, falling back to table_title/doc_title
+    when metadata `kecamatan` is empty or holds the DB default 'Kabupaten Demak'.
+    """
+    raw_kec = str(table.get("kecamatan") or "").strip()
+    norm_kec = normalize_kecamatan(raw_kec) if raw_kec else "Kabupaten Demak"
+    if not raw_kec or norm_kec == "Kabupaten Demak":
+        title = str(table.get("table_title") or "")
+        doc_title = str(table.get("doc_title") or "")
+        inferred = extract_kecamatan(title, fallback="") or extract_kecamatan(doc_title, fallback="")
+        if inferred:
+            return inferred
+    return norm_kec
+
+
 def _index_table_cells(table: Dict[str, Any]) -> Dict[Tuple[str, str, str, str, str], Dict[str, Any]]:
     """
     Indexes a table's numeric/nil cells by:
@@ -208,7 +224,7 @@ def _index_table_cells(table: Dict[str, Any]) -> Dict[Tuple[str, str, str, str, 
     table_title = str(table.get("table_title") or "")
     catatan = str(table.get("catatan") or "")
     table_subperiod = extract_subperiod_tag(f"{table_title} {catatan}")
-    table_kec = normalize_kecamatan(table.get("kecamatan"))
+    table_kec = _effective_table_kecamatan(table)
     table_years = extract_years(table.get("tahun") or "") or extract_years(table_title)
     single_table_year = table_years[0] if len(set(table_years)) == 1 else ""
     unit_norm, unit_raw = _infer_table_unit(table)
@@ -359,9 +375,13 @@ def _build_finding(
     occurrence_count: int = 1,
     candidate_doc_ids: Optional[List[str]] = None,
     details: Optional[Dict[str, Any]] = None,
+    subperiod: str = "",
 ) -> Dict[str, Any]:
     ta = table_a or {}
     tb = table_b or {}
+    merged_details = dict(details or {})
+    if subperiod and "subperiod" not in merged_details:
+        merged_details["subperiod"] = subperiod
     finding: Dict[str, Any] = {
         "finding_type": finding_type,
         "severity": severity,
@@ -388,9 +408,9 @@ def _build_finding(
         "sample_question": sample_question,
         "occurrence_count": occurrence_count,
         "candidate_doc_ids": list(candidate_doc_ids or []),
-        "details": dict(details or {}),
+        "details": merged_details,
     }
-    fp = build_finding_fingerprint(finding)
+    fp = build_finding_fingerprint(finding, subperiod=subperiod)
     finding["finding_fingerprint"] = fp
     finding["finding_id"] = f"fnd_{fp[:12]}"
     return finding
@@ -407,7 +427,7 @@ def detect_cross_publication_conflicts(tables: List[Dict[str, Any]]) -> List[Dic
     for tbl in pdf_tables:
         title = str(tbl.get("table_title") or "")
         ind_key = normalize_indicator_key(title)
-        kec = normalize_kecamatan(tbl.get("kecamatan"))
+        kec = _effective_table_kecamatan(tbl)
         subperiod = extract_subperiod_tag(f"{title} {tbl.get('catatan') or ''}")
         cells = _index_table_cells(tbl)
         if not cells:
@@ -455,6 +475,7 @@ def detect_cross_publication_conflicts(tables: List[Dict[str, Any]]) -> List[Dic
                         value_b=cell_b["raw_value"],
                         diff_display=cmp_res["diff_display"],
                         details=cmp_res["details"],
+                        subperiod=cell_a["subperiod"],
                     )
                     if finding["finding_fingerprint"] not in seen_fps:
                         seen_fps.add(finding["finding_fingerprint"])
@@ -475,8 +496,8 @@ def _tables_match_pdf_vs_api(pdf_tbl: Dict[str, Any], api_tbl: Dict[str, Any]) -
     pdf_title = str(pdf_tbl.get("table_title") or "")
     api_title = str(api_tbl.get("table_title") or "")
 
-    pdf_kec = normalize_kecamatan(pdf_tbl.get("kecamatan"))
-    api_kec = normalize_kecamatan(api_tbl.get("kecamatan"))
+    pdf_kec = _effective_table_kecamatan(pdf_tbl)
+    api_kec = _effective_table_kecamatan(api_tbl)
     if pdf_kec != api_kec and "Kabupaten Demak" not in (pdf_kec, api_kec):
         return False, ""
 
@@ -552,6 +573,7 @@ def detect_pdf_vs_api_conflicts(tables: List[Dict[str, Any]]) -> List[Dict[str, 
                     value_b=cell_api["raw_value"],
                     diff_display=cmp_res["diff_display"],
                     details=details,
+                    subperiod=cell_pdf["subperiod"],
                 )
                 if finding["finding_fingerprint"] not in seen_fps:
                     seen_fps.add(finding["finding_fingerprint"])
@@ -561,7 +583,7 @@ def detect_pdf_vs_api_conflicts(tables: List[Dict[str, Any]]) -> List[Dict[str, 
 
 
 def _check_year_sequence_anomaly(kolom: List[Any]) -> Optional[str]:
-    """Detects duplicate identical year columns or non-monotonic year column sequences."""
+    """Detects duplicate identical year columns or mixed-direction (non-monotonic) year sequences."""
     cols = [str(c).strip() for c in _ensure_list(kolom) if str(c).strip()]
     seen_cols = set()
     by_series: Dict[Tuple[str, str], List[int]] = {}
@@ -579,10 +601,15 @@ def _check_year_sequence_anomaly(kolom: List[Any]) -> Optional[str]:
         seen_cols.add(sig)
 
         series_key = (sub, slug)
-        prev_years = by_series.setdefault(series_key, [])
-        if prev_years and yr < prev_years[-1]:
-            return f"Urutan kolom tahun tidak monoton ({prev_years[-1]} -> {yr})"
-        prev_years.append(yr)
+        by_series.setdefault(series_key, []).append(yr)
+
+    for years_seq in by_series.values():
+        if len(years_seq) >= 3:
+            is_asc = all(years_seq[idx] < years_seq[idx + 1] for idx in range(len(years_seq) - 1))
+            is_desc = all(years_seq[idx] > years_seq[idx + 1] for idx in range(len(years_seq) - 1))
+            if not (is_asc or is_desc):
+                seq_str = " -> ".join(str(y) for y in years_seq)
+                return f"Urutan kolom tahun tidak monoton ({seq_str})"
 
     return None
 
@@ -641,7 +668,7 @@ def detect_extraction_anomalies(
         ind_key = normalize_indicator_key(title)
         years = extract_years(tbl.get("tahun") or title)
         tahun = years[0] if years else None
-        kec = normalize_kecamatan(tbl.get("kecamatan"))
+        kec = _effective_table_kecamatan(tbl)
 
         merged_warning = _detect_merged_column_warning(tbl.get("records"))
         if merged_warning:
@@ -736,13 +763,13 @@ def _find_candidate_docs(
         if not topic_match:
             continue
 
-        score = 2 if tbl_ind == indicator_key else 1
+        score = 2 if (indicator_key != "unknown_indicator" and tbl_ind == indicator_key) else 1
         if target_year and target_year in tbl_years:
             score += 3
         elif target_year and tbl_years and target_year not in tbl_years:
             continue
 
-        if target_kec != "Kabupaten Demak" and normalize_kecamatan(tbl.get("kecamatan")) == target_kec:
+        if target_kec != "Kabupaten Demak" and _effective_table_kecamatan(tbl) == target_kec:
             score += 1
         doc_scores[doc_id] = max(doc_scores.get(doc_id, 0), score)
 
@@ -758,7 +785,9 @@ def _find_candidate_docs(
             continue
 
         is_general_dda = "dalam angka" in title.lower()
-        topic_overlap = bool(q_tokens & pub_tokens) or (normalize_indicator_key(title) == indicator_key)
+        topic_overlap = bool(q_tokens & pub_tokens) or (
+            indicator_key != "unknown_indicator" and normalize_indicator_key(title) == indicator_key
+        )
         if not topic_overlap and not (is_general_dda and target_year and target_year in pub_years):
             continue
 

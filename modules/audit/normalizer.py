@@ -64,7 +64,7 @@ _INDICATOR_ALIASES: Tuple[Tuple[re.Pattern, str], ...] = (
     (re.compile(r"\binflasi\b", re.IGNORECASE), "inflasi"),
     (re.compile(r"\bluas\s+panen\b", re.IGNORECASE), "luas_panen"),
     (re.compile(r"\bproduksi\s+padi\b", re.IGNORECASE), "produksi_padi"),
-    (re.compile(r"\b(?:jumlah\s+penduduk|penduduk)\b", re.IGNORECASE), "jumlah_penduduk"),
+    (re.compile(r"\b(?:jumlah|total|banyaknya)\s+penduduk\b", re.IGNORECASE), "jumlah_penduduk"),
 )
 
 _MONTH_MAP: Dict[str, str] = {
@@ -308,13 +308,13 @@ def extract_kecamatan(text: Optional[str], fallback: str = "Kabupaten Demak") ->
     if not raw:
         return fallback
     low = raw.lower()
-    if "kabupaten demak" in low or re.search(r"\bkab\.?\s*demak\b", low):
-        return "Kabupaten Demak"
     if re.search(r"\bkec(?:amatan)?\.?\s+demak\b", low):
         return "Kecamatan Demak"
     for kec in _DEMAK_KECAMATAN:
         if re.search(rf"\b{re.escape(kec)}\b", low) or (kec == "karangtengah" and "karang tengah" in low):
             return kec.capitalize()
+    if "kabupaten demak" in low or re.search(r"\bkab\.?\s*demak\b", low):
+        return "Kabupaten Demak"
     return fallback
 
 
@@ -353,7 +353,7 @@ def extract_years(text: Any) -> List[str]:
     return re.findall(r"\b(201\d|202\d)\b", str(text or ""))
 
 
-def build_finding_fingerprint(finding: Dict[str, Any]) -> str:
+def build_finding_fingerprint(finding: Dict[str, Any], subperiod: str = "") -> str:
     """
     Computes a deterministic SHA-256 hex prefix over finding identity fields so
     repeated audit runs match prior triage decisions in data_inconsistencies.
@@ -372,8 +372,13 @@ def build_finding_fingerprint(finding: Dict[str, Any]) -> str:
         str(finding.get("row_label") or "").strip().lower(),
         str(finding.get("col_label") or "").strip().lower(),
     ]
+    details = finding.get("details") or {}
+    eff_subperiod = str(
+        subperiod or finding.get("subperiod") or details.get("subperiod") or ""
+    ).strip().lower()
+    if eff_subperiod:
+        parts.append(f"subperiod:{eff_subperiod}")
     if parts[0] == "EXTRACTION_ANOMALY":
-        details = finding.get("details") or {}
         parts.append(str(finding.get("table_id_a") or "").strip().lower())
         parts.append(str(details.get("anomaly_type") or "").strip().upper())
 

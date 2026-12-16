@@ -9,6 +9,7 @@ from modules.audit.normalizer import (
     normalize_unit,
     normalize_indicator_key,
     extract_subperiod_tag,
+    extract_kecamatan,
     build_finding_fingerprint,
 )
 from modules.audit.detectors import (
@@ -587,4 +588,192 @@ def test_finding_schema_completeness_and_edge_cases():
 
     api_findings = detect_pdf_vs_api_conflicts(tables)
     assert api_findings == []
+
+
+def test_review_fixes_penduduk_alias_kecamatan_precedence_subperiod_fp_and_year_order():
+    # 1. Over-broad 'penduduk' alias should NOT map thematic penduduk tables to 'jumlah_penduduk'
+    assert normalize_indicator_key("Penduduk Menurut Agama") != "jumlah_penduduk"
+    assert normalize_indicator_key("Penduduk Berumur 15 Tahun Ke Atas yang Bekerja") != "jumlah_penduduk"
+    assert normalize_indicator_key("Total Penduduk Kabupaten Demak 2024") == "jumlah_penduduk"
+    assert normalize_indicator_key("Banyaknya Penduduk Menurut Kecamatan") == "jumlah_penduduk"
+
+    agama_vs_jumlah = [
+        {
+            "table_id": "t_agama",
+            "doc_id": "doc_1",
+            "doc_title": "DDA 2024",
+            "table_number": "4.1",
+            "table_title": "Penduduk Menurut Agama",
+            "halaman": 50,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "Jiwa",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024"],
+            "records": [{"Wilayah": "Kabupaten Demak", "2024": "1200000"}],
+        },
+        {
+            "table_id": "t_jp",
+            "doc_id": "doc_2",
+            "doc_title": "Kesra 2024",
+            "table_number": "1.1",
+            "table_title": "Jumlah Penduduk Kabupaten Demak",
+            "halaman": 10,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "Jiwa",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024"],
+            "records": [{"Wilayah": "Kabupaten Demak", "2024": "1240510"}],
+        },
+    ]
+    assert detect_cross_publication_conflicts(agama_vs_jumlah) == []
+
+    # 2. extract_kecamatan precedence & title fallback when kecamatan is DB default 'Kabupaten Demak' or empty
+    assert extract_kecamatan("Jumlah Penduduk Kecamatan Sayung, Kabupaten Demak 2024") == "Sayung"
+    assert extract_kecamatan("Jumlah Penduduk Kecamatan Demak, Kabupaten Demak 2024") == "Kecamatan Demak"
+    assert extract_kecamatan("Jumlah Penduduk Menurut Kecamatan di Kabupaten Demak 2024") == "Kabupaten Demak"
+
+    kec_fallback_tables = [
+        {
+            "table_id": "t_sd_sayung",
+            "doc_id": "doc_sayung",
+            "doc_title": "Statistik Kecamatan 2024",
+            "table_number": "2.1",
+            "table_title": "Jumlah SD Kecamatan Sayung",
+            "halaman": 12,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "Unit",
+            "source_type": "pdf_extraction",
+            "kolom": ["Status", "2024"],
+            "records": [{"Status": "Negeri", "2024": "45"}],
+        },
+        {
+            "table_id": "t_sd_bonang",
+            "doc_id": "doc_bonang",
+            "doc_title": "Statistik Kecamatan 2024",
+            "table_number": "2.1",
+            "table_title": "Jumlah SD Kecamatan Bonang",
+            "halaman": 14,
+            "kecamatan": "",
+            "tahun": "2024",
+            "satuan": "Unit",
+            "source_type": "pdf_extraction",
+            "kolom": ["Status", "2024"],
+            "records": [{"Status": "Negeri", "2024": "38"}],
+        },
+    ]
+    assert detect_cross_publication_conflicts(kec_fallback_tables) == []
+
+    # 3. Multiple subperiods between the SAME two docs produce distinct fingerprints (no collision)
+    subperiod_tables = [
+        {
+            "table_id": "t_a_feb",
+            "doc_id": "doc_sakernas_a",
+            "doc_title": "Sakernas A 2024",
+            "table_number": "1.1",
+            "table_title": "TPT Februari 2024",
+            "halaman": 5,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "%",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024"],
+            "records": [{"Wilayah": "Kabupaten Demak", "2024": "5,10%"}],
+        },
+        {
+            "table_id": "t_b_feb",
+            "doc_id": "doc_sakernas_b",
+            "doc_title": "Sakernas B 2024",
+            "table_number": "1.1",
+            "table_title": "TPT Februari 2024",
+            "halaman": 7,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "%",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024"],
+            "records": [{"Wilayah": "Kabupaten Demak", "2024": "5,30%"}],
+        },
+        {
+            "table_id": "t_a_agu",
+            "doc_id": "doc_sakernas_a",
+            "doc_title": "Sakernas A 2024",
+            "table_number": "1.2",
+            "table_title": "TPT Agustus 2024",
+            "halaman": 9,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "%",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024"],
+            "records": [{"Wilayah": "Kabupaten Demak", "2024": "4,75%"}],
+        },
+        {
+            "table_id": "t_b_agu",
+            "doc_id": "doc_sakernas_b",
+            "doc_title": "Sakernas B 2024",
+            "table_number": "1.2",
+            "table_title": "TPT Agustus 2024",
+            "halaman": 11,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "satuan": "%",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024"],
+            "records": [{"Wilayah": "Kabupaten Demak", "2024": "4,90%"}],
+        },
+    ]
+    sub_findings = detect_cross_publication_conflicts(subperiod_tables)
+    assert len(sub_findings) == 2
+    assert len({f["finding_fingerprint"] for f in sub_findings}) == 2
+    assert {f["details"]["subperiod"] for f in sub_findings} == {"februari", "agustus"}
+
+    # 4a. Year sequence: descending (2024, 2023, 2022) is valid; mixed-direction (2022, 2024, 2023) is flagged
+    year_seq_tables = [
+        {
+            "table_id": "t_desc_ok",
+            "doc_id": "doc_y",
+            "doc_title": "Pub Y",
+            "table_number": "1.1",
+            "table_title": "IPM 2022-2024",
+            "halaman": 1,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2024", "2023", "2022"],
+            "records": [{"Wilayah": "Demak", "2024": "74,1", "2023": "73,8", "2022": "73,2"}],
+        },
+        {
+            "table_id": "t_mixed_bad",
+            "doc_id": "doc_y",
+            "doc_title": "Pub Y",
+            "table_number": "1.2",
+            "table_title": "TPT 2022-2024",
+            "halaman": 2,
+            "kecamatan": "Kabupaten Demak",
+            "tahun": "2024",
+            "source_type": "pdf_extraction",
+            "kolom": ["Wilayah", "2022", "2024", "2023"],
+            "records": [{"Wilayah": "Demak", "2022": "5,1", "2024": "4,7", "2023": "5,0"}],
+        },
+    ]
+    yr_anomalies = detect_extraction_anomalies(year_seq_tables, [])
+    assert len(yr_anomalies) == 1
+    assert yr_anomalies[0]["table_id_a"] == "t_mixed_bad"
+    assert yr_anomalies[0]["details"]["anomaly_type"] == "YEAR_SEQUENCE_ANOMALY"
+
+    # 4b. Chat blind spots: 'unknown_indicator' fallback should NOT match unrelated 'unknown_indicator' publication
+    unknown_msgs = [
+        {"question": "???", "answer": "Maaf, data tersebut tidak tersedia."}
+    ]
+    unrelated_pubs = [
+        {"publication_id": "doc_misc", "title": "---", "release_date": "2024-01-01"}
+    ]
+    blind_spots = detect_chat_blind_spots(unknown_msgs, unrelated_pubs, [])
+    assert len(blind_spots) == 1
+    assert blind_spots[0]["indicator_key"] == "unknown_indicator"
+    assert blind_spots[0]["candidate_doc_ids"] == []
+
 
