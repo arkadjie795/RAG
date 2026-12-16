@@ -1,0 +1,481 @@
+"""
+Unit tests for Task 6: Audit FastAPI Router (/api/audit/*) & CORS configuration.
+Uses monkeypatched AuditStore, AuditRunner, and in-memory state so tests run deterministically
+without requiring a live PostgreSQL instance.
+"""
+from contextlib import contextmanager
+from fastapi.testclient import TestClient
+
+from chatbot.api import app
+from modules.audit.audit_store import AuditStore
+from modules.audit.runner import AuditAlreadyRunningError, audit_job_state
+
+client = TestClient(app)
+ADMIN_HEADERS = {"Authorization": "Bearer dev_token_bps_3321"}
+
+
+@contextmanager
+def _preserve_audit_job_state():
+    with audit_job_state.lock:
+        snapshot = {
+            "status": audit_job_state.status,
+            "run_id": audit_job_state.run_id,
+            "progress_pct": audit_job_state.progress_pct,
+            "current_phase": audit_job_state.current_phase,
+            "total_tables_scanned": audit_job_state.total_tables_scanned,
+            "total_messages_scanned": audit_job_state.total_messages_scanned,
+            "total_findings": audit_job_state.total_findings,
+            "error_message": audit_job_state.error_message,
+            "started_at": audit_job_state.started_at,
+            "finished_at": audit_job_state.finished_at,
+        }
+    try:
+        yield audit_job_state
+    finally:
+        with audit_job_state.lock:
+            for key, value in snapshot.items():
+                setattr(audit_job_state, key, value)
+
+
+def test_audit_summary_and_findings_endpoints(monkeypatch):
+    summary_payload = {
+        "total_findings": 7,
+        "open_total": 5,
+        "resolved_total": 2,
+        "by_status": {"OPEN": 5, "VERIFIED_REVISION": 1, "RESOLVED": 1},
+        "by_type": {"CROSS_PUBLICATION": 4, "CHAT_BLIND_SPOT": 3},
+        "open_by_type": {"CROSS_PUBLICATION": 3, "CHAT_BLIND_SPOT": 2},
+        "active_authority_rules": 2,
+        "latest_run": {"run_id": "run_abc123", "status": "COMPLETED"},
+    }
+    captured_filter_calls = []
+
+    def fake_get_summary(self):
+        return summary_payload
+
+    def fake_list_findings(
+        self,
+        finding_type=None,
+        status=None,
+        severity=None,
+        tahun=None,
+        search=None,
+        limit=50,
+        offset=0,
+    ):
+        captured_filter_calls.append(
+            {
+                "finding_type": finding_type,
+                "status": status,
+                "severity": severity,
+                "tahun": tahun,
+                "search": search,
+                "limit": limit,
+                "offset": offset,
+            }
+        )
+        return {
+            "items": [
+                {
+                    "finding_id": "fnd_001",
+                    "finding_type": "CROSS_PUBLICATION",
+                    "severity": "HIGH",
+                    "indicator_key": "jumlah penduduk",
+                    "tahun": "2025",
+                    "status": "OPEN",
+                }
+            ],
+            "total": 1,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    monkeypatch.setattr(AuditStore, "get_summary", fake_get_summary)
+    monkeypatch.setattr(AuditStore, "list_findings", fake_list_findings)
+
+    summary_resp = client.get("/api/audit/summary")
+    assert summary_resp.status_code == 200
+    assert summary_resp.json() == summary_payload
+
+    findings_resp = client.get(
+        "/api/audit/findings",
+        params={
+            "finding_type": "CROSS_PUBLICATION",
+            "status": "OPEN",
+            "severity": "HIGH",
+            "tahun": "2025",
+            "search": "penduduk",
+            "limit": 15,
+            "offset": 5,
+        },
+    )
+    assert findings_resp.status_code == 200
+    body = findings_resp.json()
+    assert body["total"] == 1
+    assert body["items"][0]["finding_id"] == "fnd_001"
+    assert captured_filter_calls == [
+        {
+            "finding_type": "CROSS_PUBLICATION",
+            "status": "OPEN",
+            "severity": "HIGH",
+            "tahun": "2025",
+            "search": "penduduk",
+            "limit": 15,
+            "offset": 5,
+        }
+    ]
+
+
+def test_audit_finding_detail_and_404(monkeypatch):
+    sample_finding = {
+        "finding_id": "fnd_detail_1",
+        "finding_type": "CROSS_PUBLICATION",
+        "severity": "HIGH",
+        "indicator_key": "jumlah penduduk",
+        "tahun": "2025",
+        "kecamatan": "Sayung",
+        "doc_id_a": "doc_a",
+        "doc_title_a": "DDA 2025",
+        "table_id_a": "tbl_a",
+        "doc_id_b": "doc_b",
+        "doc_title_b": "Sayung Dalam Angka 2025",
+        "table_id_b": "tbl_b",
+        "row_label": "Sayung",
+        "value_a": "105000",
+        "value_b": "105400",
+        "status": "OPEN",
+    }
+
+    monkeypatch.setattr(
+        AuditStore,
+        "get_finding",
+        lambda self, fid: sample_finding if fid == "fnd_detail_1" else None,
+    )
+
+    missing_resp = client.get("/api/audit/findings/nonexistent_id")
+    assert missing_resp.status_code == 404
+
+    # Simulate DB failure during optional table context enrichment -> should gracefully degrade
+    import api.routers.audit as audit_router_mod
+
+    @contextmanager
+    def failing_cursor():
+        raise RuntimeError("DB offline")
+        yield
+
+    monkeypatch.setattr(audit_router_mod, "get_db_cursor", failing_cursor)
+
+    ok_resp = client.get("/api/audit/findings/fnd_detail_1")
+    assert ok_resp.status_code == 200
+    detail = ok_resp.json()
+    assert detail["finding_id"] == "fnd_detail_1"
+    assert detail["value_a"] == "105000"
+    assert "table_context" in detail
+    assert detail["table_context"] == {"side_a": None, "side_b": None}
+
+    # Happy path: DB returns side A and side B statistical_tables rows
+    class FakeCtxCursor:
+        def execute(self, sql, params=None):
+            self._rows = [
+                (
+                    "tbl_a",
+                    "doc_a",
+                    "DDA 2025",
+                    "3.1",
+                    "Penduduk Menurut Kecamatan",
+                    42,
+                    "2025",
+                    "Kabupaten Demak",
+                    "Jiwa",
+                    "BPS",
+                    "pdf_extraction",
+                    ["Kecamatan", "Jumlah"],
+                    [{"Kecamatan": "Sayung", "Jumlah": "105000"}, {"Kecamatan": "Mranggen", "Jumlah": "180000"}],
+                ),
+                (
+                    "tbl_b",
+                    "doc_b",
+                    "Sayung Dalam Angka 2025",
+                    "2.1",
+                    "Penduduk Sayung",
+                    15,
+                    "2025",
+                    "Kecamatan Sayung",
+                    "Jiwa",
+                    "BPS",
+                    "bps_api_statictable",
+                    ["Wilayah", "Penduduk"],
+                    [{"Wilayah": "Sayung", "Penduduk": "105400"}],
+                ),
+            ]
+
+        def fetchall(self):
+            return self._rows
+
+    @contextmanager
+    def working_cursor():
+        yield FakeCtxCursor()
+
+    monkeypatch.setattr(audit_router_mod, "get_db_cursor", working_cursor)
+    enriched_resp = client.get("/api/audit/findings/fnd_detail_1")
+    assert enriched_resp.status_code == 200
+    enriched = enriched_resp.json()
+    assert enriched["table_context"]["side_a"]["total_rows"] == 2
+    assert len(enriched["table_context"]["side_a"]["matched_rows"]) == 1
+    assert enriched["table_context"]["side_b"]["source_type"] == "bps_api_statictable"
+
+
+def test_audit_mutating_endpoints_require_auth():
+    assert client.post("/api/audit/run").status_code == 401
+    assert client.patch("/api/audit/findings/f1", json={"status": "RESOLVED"}).status_code == 401
+    assert client.delete("/api/audit/authority-rules/r1").status_code == 401
+
+    bad_headers = {"Authorization": "Bearer invalid_token_xyz"}
+    assert client.post("/api/audit/run", headers=bad_headers).status_code == 403
+    assert client.patch("/api/audit/findings/f1", json={"status": "RESOLVED"}, headers=bad_headers).status_code == 403
+    assert client.delete("/api/audit/authority-rules/r1", headers=bad_headers).status_code == 403
+
+
+def test_audit_run_status_and_409_when_already_running(monkeypatch):
+    with _preserve_audit_job_state() as state:
+        with state.lock:
+            state.status = "RUNNING"
+            state.progress_pct = 40
+            state.current_phase = "Mendeteksi konflik..."
+
+        status_resp = client.get("/api/audit/run-status")
+        assert status_resp.status_code == 200
+        assert status_resp.json()["status"] == "RUNNING"
+        assert status_resp.json()["progress_pct"] == 40
+
+        conflict_resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
+        assert conflict_resp.status_code == 409
+
+
+def test_audit_run_triggers_background_execution(monkeypatch):
+    import api.routers.audit as audit_router_mod
+
+    with _preserve_audit_job_state() as state:
+        state.reset()
+        triggered_calls = []
+
+        class FakeRunner:
+            def run_full_audit(self, trigger_type="manual"):
+                triggered_calls.append(trigger_type)
+                return {"run_id": "run_bg_1", "status": "COMPLETED"}
+
+        monkeypatch.setattr(audit_router_mod, "AuditRunner", FakeRunner)
+
+        resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "RUNNING"
+        assert triggered_calls == ["manual"]
+
+        # Simulate rapid double-POST before background task releases _run_pending
+        with audit_router_mod._run_dispatch_lock:
+            audit_router_mod._run_pending = True
+        try:
+            double_resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
+            assert double_resp.status_code == 409
+        finally:
+            with audit_router_mod._run_dispatch_lock:
+                audit_router_mod._run_pending = False
+
+
+def test_audit_run_handles_already_running_error_in_background_gracefully(monkeypatch):
+    import api.routers.audit as audit_router_mod
+
+    with _preserve_audit_job_state() as state:
+        state.reset()
+
+        class RacingRunner:
+            def run_full_audit(self, trigger_type="manual"):
+                raise AuditAlreadyRunningError("Already running")
+
+        monkeypatch.setattr(audit_router_mod, "AuditRunner", RacingRunner)
+
+        resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
+        assert resp.status_code == 200
+
+        # Ensure pending flag was cleaned up in finally block so subsequent POST works
+        class OkRunner:
+            def run_full_audit(self, trigger_type="manual"):
+                return {"run_id": "run_ok", "status": "COMPLETED"}
+
+        monkeypatch.setattr(audit_router_mod, "AuditRunner", OkRunner)
+        resp2 = client.post("/api/audit/run", headers=ADMIN_HEADERS)
+        assert resp2.status_code == 200
+
+
+def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
+    sample_finding = {
+        "finding_id": "fnd_conflict_1",
+        "finding_type": "CROSS_PUBLICATION",
+        "severity": "HIGH",
+        "indicator_key": "jumlah penduduk miskin",
+        "tahun": "2024",
+        "kecamatan": "Kabupaten Demak",
+        "doc_id_a": "doc_old",
+        "doc_title_a": "Publikasi Lama 2024",
+        "table_id_a": "tbl_old",
+        "doc_id_b": "doc_new",
+        "doc_title_b": "Demak Dalam Angka 2025",
+        "table_id_b": "tbl_new",
+        "status": "OPEN",
+    }
+    no_doc_b_finding = {
+        **sample_finding,
+        "finding_id": "fnd_no_b",
+        "doc_id_b": None,
+        "doc_title_b": None,
+        "table_id_b": None,
+    }
+
+    update_calls = []
+    upsert_calls = []
+
+    def fake_get_finding(self, fid):
+        if fid == "fnd_conflict_1":
+            return sample_finding
+        if fid == "fnd_no_b":
+            return no_doc_b_finding
+        return None
+
+    def fake_update_status(self, finding_id, status, resolution_note, resolved_by):
+        update_calls.append((finding_id, status, resolution_note, resolved_by))
+        return {
+            **sample_finding,
+            "finding_id": finding_id,
+            "status": status,
+            "resolution_note": resolution_note,
+            "resolved_by": resolved_by,
+        }
+
+    def fake_upsert_rule(self, rule):
+        upsert_calls.append(rule)
+        return {"rule_id": "rule_abc123", **rule}
+
+    monkeypatch.setattr(AuditStore, "get_finding", fake_get_finding)
+    monkeypatch.setattr(AuditStore, "update_finding_status", fake_update_status)
+    monkeypatch.setattr(AuditStore, "upsert_authority_rule", fake_upsert_rule)
+
+    # Invalid status -> 400
+    bad_status_resp = client.patch(
+        "/api/audit/findings/fnd_conflict_1",
+        json={"status": "BOGUS_STATUS"},
+        headers=ADMIN_HEADERS,
+    )
+    assert bad_status_resp.status_code == 400
+
+    # Missing finding -> 404
+    not_found_resp = client.patch(
+        "/api/audit/findings/missing_fnd",
+        json={"status": "RESOLVED"},
+        headers=ADMIN_HEADERS,
+    )
+    assert not_found_resp.status_code == 404
+
+    # set_authority_side="B" when side B lacks doc_id -> 400 before mutating finding
+    missing_doc_resp = client.patch(
+        "/api/audit/findings/fnd_no_b",
+        json={"status": "VERIFIED_REVISION", "set_authority_side": "B"},
+        headers=ADMIN_HEADERS,
+    )
+    assert missing_doc_resp.status_code == 400
+    assert update_calls == []
+    assert upsert_calls == []
+
+    # Valid status update without authority rule
+    plain_patch = client.patch(
+        "/api/audit/findings/fnd_conflict_1",
+        json={"status": "NEEDS_REEXTRACT", "resolution_note": "Tabel perlu ekstraksi ulang"},
+        headers=ADMIN_HEADERS,
+    )
+    assert plain_patch.status_code == 200
+    plain_body = plain_patch.json()
+    assert plain_body["finding"]["status"] == "NEEDS_REEXTRACT"
+    assert plain_body["authority_rule"] is None
+    assert len(update_calls) == 1
+    assert upsert_calls == []
+
+    # Valid status update WITH set_authority_side="B"
+    auth_patch = client.patch(
+        "/api/audit/findings/fnd_conflict_1",
+        json={
+            "status": "VERIFIED_REVISION",
+            "resolution_note": "Gunakan DDA 2025 sebagai angka revisi resmi",
+            "set_authority_side": "B",
+        },
+        headers=ADMIN_HEADERS,
+    )
+    assert auth_patch.status_code == 200
+    auth_body = auth_patch.json()
+    assert auth_body["finding"]["status"] == "VERIFIED_REVISION"
+    assert auth_body["authority_rule"]["rule_id"] == "rule_abc123"
+    assert auth_body["authority_rule"]["preferred_doc_id"] == "doc_new"
+    assert auth_body["authority_rule"]["preferred_doc_title"] == "Demak Dalam Angka 2025"
+    assert auth_body["authority_rule"]["preferred_table_id"] == "tbl_new"
+    assert auth_body["authority_rule"]["indicator_key"] == "jumlah penduduk miskin"
+    assert auth_body["authority_rule"]["tahun"] == "2024"
+    assert auth_body["authority_rule"]["kecamatan"] == "Kabupaten Demak"
+
+    # Also verify set_authority_side="A"
+    auth_patch_a = client.patch(
+        "/api/audit/findings/fnd_conflict_1",
+        json={"status": "VERIFIED_REVISION", "set_authority_side": "A"},
+        headers=ADMIN_HEADERS,
+    )
+    assert auth_patch_a.status_code == 200
+    assert auth_patch_a.json()["authority_rule"]["preferred_doc_id"] == "doc_old"
+    assert auth_patch_a.json()["authority_rule"]["preferred_table_id"] == "tbl_old"
+
+
+def test_audit_authority_rules_list_and_delete(monkeypatch):
+    list_calls = []
+
+    def fake_list_rules(self, active_only=True):
+        list_calls.append(active_only)
+        return [
+            {
+                "rule_id": "rule_1",
+                "indicator_key": "jumlah penduduk",
+                "preferred_doc_id": "doc_b",
+                "is_active": True,
+            }
+        ]
+
+    monkeypatch.setattr(AuditStore, "list_authority_rules", fake_list_rules)
+    monkeypatch.setattr(
+        AuditStore,
+        "deactivate_authority_rule",
+        lambda self, rid: rid == "rule_1",
+    )
+
+    resp_default = client.get("/api/audit/authority-rules")
+    assert resp_default.status_code == 200
+    assert resp_default.json()["total"] == 1
+    assert resp_default.json()["items"][0]["rule_id"] == "rule_1"
+
+    resp_all = client.get("/api/audit/authority-rules?active_only=false")
+    assert resp_all.status_code == 200
+    assert list_calls == [True, False]
+
+    del_ok = client.delete("/api/audit/authority-rules/rule_1", headers=ADMIN_HEADERS)
+    assert del_ok.status_code == 200
+    assert del_ok.json()["is_active"] is False
+
+    del_missing = client.delete("/api/audit/authority-rules/rule_missing", headers=ADMIN_HEADERS)
+    assert del_missing.status_code == 404
+
+
+def test_cors_allows_patch_method():
+    preflight = client.options(
+        "/api/audit/findings/fnd_1",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "PATCH",
+        },
+    )
+    assert preflight.status_code == 200
+    allow_methods = preflight.headers.get("access-control-allow-methods", "")
+    assert "PATCH" in allow_methods

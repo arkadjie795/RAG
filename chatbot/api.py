@@ -71,6 +71,7 @@ try:
     from api.routers.ingestion import router as ingestion_router
     from api.routers.data_viewer import router as data_viewer_router
     from api.routers.system_telemetry import router as system_telemetry_router
+    from api.routers.audit import router as audit_router
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -101,7 +102,7 @@ try:
         CORSMiddleware,
         allow_origins=ALLOWED_ORIGINS,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -110,6 +111,7 @@ try:
     app.include_router(ingestion_router)
     app.include_router(data_viewer_router)
     app.include_router(system_telemetry_router)
+    app.include_router(audit_router)
 
     # Top-level callback alias for SIPETRA OAuth2 (/auth/callback)
     @app.get("/auth/callback")
