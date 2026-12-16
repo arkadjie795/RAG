@@ -4,6 +4,7 @@ Non-destructive PostgreSQL persistence layer for Data Consistency & Blind Spot A
 import json
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from config.database import get_db_cursor
@@ -17,80 +18,24 @@ VALID_FINDING_STATUSES = frozenset({
     "RESOLVED",
 })
 
-_AUDIT_DDL_STATEMENTS = (
-    """
-    CREATE TABLE IF NOT EXISTS data_audit_runs (
-        run_id TEXT PRIMARY KEY,
-        started_at TIMESTAMPTZ DEFAULT NOW(),
-        finished_at TIMESTAMPTZ,
-        status TEXT NOT NULL DEFAULT 'RUNNING',
-        trigger_type TEXT DEFAULT 'manual',
-        total_tables_scanned INTEGER DEFAULT 0,
-        total_messages_scanned INTEGER DEFAULT 0,
-        total_findings INTEGER DEFAULT 0,
-        open_findings INTEGER DEFAULT 0,
-        error_message TEXT
-    );
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS data_inconsistencies (
-        finding_id TEXT PRIMARY KEY,
-        run_id TEXT REFERENCES data_audit_runs(run_id) ON DELETE CASCADE,
-        finding_fingerprint TEXT NOT NULL,
-        finding_type TEXT NOT NULL,
-        severity TEXT NOT NULL,
-        indicator_key TEXT,
-        tahun TEXT,
-        kecamatan TEXT,
-        doc_id_a TEXT,
-        doc_title_a TEXT,
-        halaman_a INTEGER,
-        table_id_a TEXT,
-        table_number_a TEXT,
-        table_title_a TEXT,
-        doc_id_b TEXT,
-        doc_title_b TEXT,
-        halaman_b INTEGER,
-        table_id_b TEXT,
-        table_number_b TEXT,
-        table_title_b TEXT,
-        row_label TEXT,
-        col_label TEXT,
-        value_a TEXT,
-        value_b TEXT,
-        diff_display TEXT,
-        sample_question TEXT,
-        occurrence_count INTEGER DEFAULT 1,
-        candidate_doc_ids JSONB DEFAULT '[]'::jsonb,
-        details JSONB DEFAULT '{}'::jsonb,
-        status TEXT DEFAULT 'OPEN',
-        resolution_note TEXT DEFAULT '',
-        resolved_by TEXT,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_inconsistencies_status_type ON data_inconsistencies (status, finding_type);",
-    "CREATE INDEX IF NOT EXISTS idx_inconsistencies_fingerprint ON data_inconsistencies (finding_fingerprint);",
-    "CREATE INDEX IF NOT EXISTS idx_inconsistencies_indicator_tahun ON data_inconsistencies (indicator_key, tahun);",
-    """
-    CREATE TABLE IF NOT EXISTS data_authority_rules (
-        rule_id TEXT PRIMARY KEY,
-        indicator_key TEXT NOT NULL,
-        tahun TEXT,
-        kecamatan TEXT DEFAULT 'Kabupaten Demak',
-        preferred_doc_id TEXT NOT NULL,
-        preferred_doc_title TEXT,
-        preferred_table_id TEXT,
-        reason TEXT DEFAULT '',
-        is_active BOOLEAN DEFAULT TRUE,
-        created_by TEXT,
-        created_at TIMESTAMPTZ DEFAULT NOW(),
-        updated_at TIMESTAMPTZ DEFAULT NOW()
-    );
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_authority_active_indicator ON data_authority_rules (is_active, indicator_key);",
-)
+_SCHEMA_SQL_PATH = Path(__file__).resolve().parent.parent / "storage" / "postgres_schema.sql"
+_AUDIT_SCHEMA_MARKER = "-- === AUDIT & CONSISTENCY MONITORING SCHEMA ==="
+
+
+def _load_audit_ddl_statements() -> List[str]:
+    """Reads non-destructive audit DDL statements from postgres_schema.sql."""
+    sql_text = _SCHEMA_SQL_PATH.read_text(encoding="utf-8")
+    if _AUDIT_SCHEMA_MARKER not in sql_text:
+        raise RuntimeError(f"Audit schema marker '{_AUDIT_SCHEMA_MARKER}' not found in {_SCHEMA_SQL_PATH}")
+
+    audit_section = sql_text.split(_AUDIT_SCHEMA_MARKER, 1)[1]
+    statements: List[str] = []
+    for raw_chunk in audit_section.split(";"):
+        lines = [line for line in raw_chunk.splitlines() if not line.strip().startswith("--")]
+        stmt = "\n".join(lines).strip()
+        if stmt:
+            statements.append(stmt + ";")
+    return statements
 
 _FINDING_COLUMNS = (
     "finding_id, run_id, finding_fingerprint, finding_type, severity, "
@@ -190,9 +135,10 @@ class AuditStore:
     """Manages audit runs, inconsistency findings, and chatbot authority rules in PostgreSQL."""
 
     def ensure_audit_schema(self) -> None:
-        """Non-destructively creates audit tables and indexes if they do not exist."""
+        """Non-destructively creates audit tables and indexes from postgres_schema.sql."""
+        statements = _load_audit_ddl_statements()
         with get_db_cursor(commit=True) as cur:
-            for stmt in _AUDIT_DDL_STATEMENTS:
+            for stmt in statements:
                 cur.execute(stmt)
 
     def create_run(self, trigger_type: str = "manual") -> str:
@@ -353,7 +299,7 @@ class AuditStore:
                         item.get("value_b"),
                         item.get("diff_display"),
                         item.get("sample_question"),
-                        int(item.get("occurrence_count") or 1),
+                        1 if item.get("occurrence_count") is None else int(item["occurrence_count"]),
                         json.dumps(item.get("candidate_doc_ids") or [], ensure_ascii=False),
                         json.dumps(item.get("details") or {}, ensure_ascii=False),
                         status_val,

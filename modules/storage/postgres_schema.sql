@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS embedding_cache (
 
 CREATE INDEX IF NOT EXISTS idx_emb_cache_model ON embedding_cache (model_name);
 
+-- === AUDIT & CONSISTENCY MONITORING SCHEMA ===
 -- 5. Data Consistency & Blind Spot Audit Tables (Non-Destructive)
 CREATE TABLE IF NOT EXISTS data_audit_runs (
     run_id TEXT PRIMARY KEY,

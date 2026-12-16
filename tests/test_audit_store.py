@@ -431,11 +431,23 @@ def test_ensure_audit_schema_executes_non_destructive_ddl(monkeypatch):
     store = AuditStore()
     store.ensure_audit_schema()
 
-    joined = "\n".join(sql for sql, _ in state["executed"]).upper()
+    statements = [sql.upper() for sql, _ in state["executed"]]
+    create_tables = [s for s in statements if s.startswith("CREATE TABLE IF NOT EXISTS")]
+    create_indexes = [s for s in statements if s.startswith("CREATE INDEX IF NOT EXISTS")]
+
+    assert len(statements) == 7
+    assert len(create_tables) == 3
+    assert len(create_indexes) == 4
+
+    joined = "\n".join(statements)
     assert "CREATE TABLE IF NOT EXISTS DATA_AUDIT_RUNS" in joined
     assert "CREATE TABLE IF NOT EXISTS DATA_INCONSISTENCIES" in joined
     assert "CREATE TABLE IF NOT EXISTS DATA_AUTHORITY_RULES" in joined
-    assert "CREATE INDEX IF NOT EXISTS" in joined
+    assert "IDX_INCONSISTENCIES_STATUS_TYPE" in joined
+    assert "IDX_INCONSISTENCIES_FINGERPRINT" in joined
+    assert "IDX_INCONSISTENCIES_INDICATOR_TAHUN" in joined
+    assert "IDX_AUTHORITY_ACTIVE_INDICATOR" in joined
+    assert "EMBEDDING_CACHE" not in joined
     assert not re.search(r"\b(DROP|TRUNCATE|DELETE\s+FROM)\b", joined)
 
 
@@ -717,11 +729,18 @@ def test_audit_store_edge_cases_and_validation(monkeypatch):
     stats = store.replace_run_findings(
         run_id,
         [
-            {"finding_fingerprint": "fp_dup", "finding_type": "CROSS_PUBLICATION", "severity": "HIGH"},
+            {
+                "finding_fingerprint": "fp_dup",
+                "finding_type": "CROSS_PUBLICATION",
+                "severity": "HIGH",
+                "occurrence_count": 0,
+            },
             {"finding_fingerprint": "fp_dup", "finding_type": "CROSS_PUBLICATION", "severity": "LOW"},
         ],
     )
     assert stats == {"total_findings": 1, "open_findings": 1, "preserved_findings": 0}
+    saved_row = next(iter(state["inconsistencies"].values()))
+    assert saved_row["occurrence_count"] == 0
 
     empty_stats = store.replace_run_findings(run_id, [])
     assert empty_stats == {"total_findings": 0, "open_findings": 0, "preserved_findings": 0}
