@@ -759,3 +759,113 @@ def test_audit_store_edge_cases_and_validation(monkeypatch):
         store.upsert_authority_rule({"indicator_key": "", "preferred_doc_id": "doc_1"})
     with pytest.raises(ValueError):
         store.upsert_authority_rule({"indicator_key": "tpt", "preferred_doc_id": ""})
+
+
+def test_update_finding_with_authority_is_single_transaction_and_rolls_back(monkeypatch):
+    import modules.audit.audit_store as audit_store_mod
+
+    state = _make_fake_db(monkeypatch)
+    store = AuditStore()
+    run_id = store.create_run()
+    store.replace_run_findings(
+        run_id,
+        [
+            {
+                "finding_id": "fnd_atomic_1",
+                "finding_fingerprint": "fp_atomic_1",
+                "finding_type": "CROSS_PUBLICATION",
+                "severity": "HIGH",
+                "indicator_key": "jumlah penduduk",
+                "tahun": "2025",
+            }
+        ],
+    )
+
+    tx_opens = 0
+    tx_commits = 0
+    fail_on_rule_insert = False
+
+    @contextmanager
+    def transactional_fake_cursor(database=None, commit=False):
+        nonlocal tx_opens, tx_commits
+        tx_opens += 1
+        inconsistencies_backup = {k: dict(v) for k, v in state["inconsistencies"].items()}
+        rules_backup = {k: dict(v) for k, v in state["authority_rules"].items()}
+        cur = FakeAuditCursor(state)
+        orig_execute = cur.execute
+
+        def guarded_execute(sql, params=None):
+            if fail_on_rule_insert and "INSERT INTO DATA_AUTHORITY_RULES" in " ".join(sql.split()).upper():
+                raise RuntimeError("Simulated DB constraint error on authority rule")
+            return orig_execute(sql, params)
+
+        cur.execute = guarded_execute
+        try:
+            yield cur
+            if commit:
+                tx_commits += 1
+        except Exception:
+            state["inconsistencies"] = inconsistencies_backup
+            state["authority_rules"] = rules_backup
+            raise
+
+    monkeypatch.setattr(audit_store_mod, "get_db_cursor", transactional_fake_cursor)
+
+    # 1. Failure during authority rule insert must roll back finding status update
+    fail_on_rule_insert = True
+    with pytest.raises(RuntimeError, match="Simulated DB constraint error"):
+        store.update_finding_with_authority(
+            finding_id="fnd_atomic_1",
+            status="VERIFIED_REVISION",
+            resolution_note="Should roll back",
+            resolved_by="admin_bps",
+            authority_rule={
+                "rule_id": "rule_det_1",
+                "indicator_key": "jumlah penduduk",
+                "tahun": "2025",
+                "kecamatan": "Kabupaten Demak",
+                "preferred_doc_id": "doc_b",
+            },
+        )
+    assert tx_opens == 1
+    assert tx_commits == 0
+    assert state["inconsistencies"]["fnd_atomic_1"]["status"] == "OPEN"
+    assert state["authority_rules"] == {}
+
+    # 2. Success executes both UPDATE and UPSERT inside 1 transaction and updates same rule_id on retry
+    fail_on_rule_insert = False
+    res_a = store.update_finding_with_authority(
+        finding_id="fnd_atomic_1",
+        status="VERIFIED_REVISION",
+        resolution_note="Side A first",
+        resolved_by="admin_bps",
+        authority_rule={
+            "rule_id": "rule_det_1",
+            "indicator_key": "jumlah penduduk",
+            "tahun": "2025",
+            "kecamatan": "Kabupaten Demak",
+            "preferred_doc_id": "doc_a",
+        },
+    )
+    assert tx_opens == 2
+    assert tx_commits == 1
+    assert res_a["finding"]["status"] == "VERIFIED_REVISION"
+    assert res_a["authority_rule"]["preferred_doc_id"] == "doc_a"
+
+    res_b = store.update_finding_with_authority(
+        finding_id="fnd_atomic_1",
+        status="VERIFIED_REVISION",
+        resolution_note="Switch to Side B",
+        resolved_by="admin_bps",
+        authority_rule={
+            "rule_id": "rule_det_1",
+            "indicator_key": "jumlah penduduk",
+            "tahun": "2025",
+            "kecamatan": "Kabupaten Demak",
+            "preferred_doc_id": "doc_b",
+        },
+    )
+    assert tx_opens == 3
+    assert tx_commits == 2
+    assert res_b["authority_rule"]["preferred_doc_id"] == "doc_b"
+    assert len(state["authority_rules"]) == 1

@@ -4,6 +4,7 @@ Uses monkeypatched AuditStore, AuditRunner, and in-memory state so tests run det
 without requiring a live PostgreSQL instance.
 """
 from contextlib import contextmanager
+import threading
 from fastapi.testclient import TestClient
 
 from chatbot.api import app
@@ -256,30 +257,63 @@ def test_audit_run_triggers_background_execution(monkeypatch):
     import api.routers.audit as audit_router_mod
 
     with _preserve_audit_job_state() as state:
-        state.reset()
+        # Seed stale FAILED state from a previous run to ensure it is never leaked while pending
+        with state.lock:
+            state.status = "FAILED"
+            state.progress_pct = 45
+            state.current_phase = "Audit gagal: timeout"
+            state.error_message = "Old error"
+            state.started_at = "2026-12-16T00:00:00Z"
+            state.finished_at = "2026-12-16T00:01:00Z"
+
         triggered_calls = []
+        entered = threading.Event()
+        release = threading.Event()
 
         class FakeRunner:
             def run_full_audit(self, trigger_type="manual"):
                 triggered_calls.append(trigger_type)
+                entered.set()
+                release.wait(timeout=5)
                 return {"run_id": "run_bg_1", "status": "COMPLETED"}
 
         monkeypatch.setattr(audit_router_mod, "AuditRunner", FakeRunner)
 
-        resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "RUNNING"
-        assert triggered_calls == ["manual"]
+        responses = []
 
-        # Simulate rapid double-POST before background task releases _run_pending
-        with audit_router_mod._run_dispatch_lock:
-            audit_router_mod._run_pending = True
-        try:
-            double_resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
-            assert double_resp.status_code == 409
-        finally:
-            with audit_router_mod._run_dispatch_lock:
-                audit_router_mod._run_pending = False
+        def invoke_first_post():
+            responses.append(client.post("/api/audit/run", headers=ADMIN_HEADERS))
+
+        t1 = threading.Thread(target=invoke_first_post)
+        t1.start()
+        assert entered.wait(timeout=3)
+
+        # Immediate poll while pending/in-flight must report RUNNING (5%, cleared error), not stale FAILED
+        poll_resp = client.get("/api/audit/run-status")
+        assert poll_resp.status_code == 200
+        poll_json = poll_resp.json()
+        assert poll_json["status"] == "RUNNING"
+        assert poll_json["progress_pct"] == 5
+        assert poll_json["current_phase"] == "Menjadwalkan pemindaian audit..."
+        assert poll_json["error_message"] is None
+        assert poll_json["finished_at"] is None
+
+        # Concurrent second POST must fail with 409 Conflict without touching private state
+        double_resp = client.post("/api/audit/run", headers=ADMIN_HEADERS)
+        assert double_resp.status_code == 409
+
+        release.set()
+        t1.join(timeout=3)
+        assert len(responses) == 1
+        resp = responses[0]
+        assert resp.status_code == 200
+        resp_body = resp.json()
+        assert resp_body["status"] == "RUNNING"
+        assert resp_body["job"]["status"] == "RUNNING"
+        assert resp_body["job"]["progress_pct"] == 5
+        assert resp_body["job"]["current_phase"] == "Menjadwalkan pemindaian audit..."
+        assert resp_body["job"]["error_message"] is None
+        assert triggered_calls == ["manual"]
 
 
 def test_audit_run_handles_already_running_error_in_background_gracefully(monkeypatch):
@@ -331,8 +365,7 @@ def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
         "table_id_b": None,
     }
 
-    update_calls = []
-    upsert_calls = []
+    atomic_calls = []
 
     def fake_get_finding(self, fid):
         if fid == "fnd_conflict_1":
@@ -341,23 +374,37 @@ def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
             return no_doc_b_finding
         return None
 
-    def fake_update_status(self, finding_id, status, resolution_note, resolved_by):
-        update_calls.append((finding_id, status, resolution_note, resolved_by))
-        return {
+    def fake_update_with_authority(
+        self,
+        finding_id,
+        status,
+        resolution_note,
+        resolved_by,
+        authority_rule=None,
+    ):
+        atomic_calls.append(
+            {
+                "finding_id": finding_id,
+                "status": status,
+                "resolution_note": resolution_note,
+                "resolved_by": resolved_by,
+                "authority_rule": authority_rule,
+            }
+        )
+        updated = {
             **sample_finding,
             "finding_id": finding_id,
             "status": status,
             "resolution_note": resolution_note,
             "resolved_by": resolved_by,
         }
-
-    def fake_upsert_rule(self, rule):
-        upsert_calls.append(rule)
-        return {"rule_id": "rule_abc123", **rule}
+        return {
+            "finding": updated,
+            "authority_rule": dict(authority_rule) if authority_rule is not None else None,
+        }
 
     monkeypatch.setattr(AuditStore, "get_finding", fake_get_finding)
-    monkeypatch.setattr(AuditStore, "update_finding_status", fake_update_status)
-    monkeypatch.setattr(AuditStore, "upsert_authority_rule", fake_upsert_rule)
+    monkeypatch.setattr(AuditStore, "update_finding_with_authority", fake_update_with_authority)
 
     # Invalid status -> 400
     bad_status_resp = client.patch(
@@ -366,6 +413,15 @@ def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
         headers=ADMIN_HEADERS,
     )
     assert bad_status_resp.status_code == 400
+
+    # set_authority_side with status != VERIFIED_REVISION -> 400 before touching store
+    disallowed_side_resp = client.patch(
+        "/api/audit/findings/fnd_conflict_1",
+        json={"status": "RESOLVED", "set_authority_side": "B"},
+        headers=ADMIN_HEADERS,
+    )
+    assert disallowed_side_resp.status_code == 400
+    assert atomic_calls == []
 
     # Missing finding -> 404
     not_found_resp = client.patch(
@@ -382,8 +438,7 @@ def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
         headers=ADMIN_HEADERS,
     )
     assert missing_doc_resp.status_code == 400
-    assert update_calls == []
-    assert upsert_calls == []
+    assert atomic_calls == []
 
     # Valid status update without authority rule
     plain_patch = client.patch(
@@ -395,8 +450,8 @@ def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
     plain_body = plain_patch.json()
     assert plain_body["finding"]["status"] == "NEEDS_REEXTRACT"
     assert plain_body["authority_rule"] is None
-    assert len(update_calls) == 1
-    assert upsert_calls == []
+    assert len(atomic_calls) == 1
+    assert atomic_calls[0]["authority_rule"] is None
 
     # Valid status update WITH set_authority_side="B"
     auth_patch = client.patch(
@@ -411,23 +466,27 @@ def test_audit_patch_finding_validation_404_and_authority_rule(monkeypatch):
     assert auth_patch.status_code == 200
     auth_body = auth_patch.json()
     assert auth_body["finding"]["status"] == "VERIFIED_REVISION"
-    assert auth_body["authority_rule"]["rule_id"] == "rule_abc123"
-    assert auth_body["authority_rule"]["preferred_doc_id"] == "doc_new"
-    assert auth_body["authority_rule"]["preferred_doc_title"] == "Demak Dalam Angka 2025"
-    assert auth_body["authority_rule"]["preferred_table_id"] == "tbl_new"
-    assert auth_body["authority_rule"]["indicator_key"] == "jumlah penduduk miskin"
-    assert auth_body["authority_rule"]["tahun"] == "2024"
-    assert auth_body["authority_rule"]["kecamatan"] == "Kabupaten Demak"
+    rule_b = auth_body["authority_rule"]
+    assert rule_b["rule_id"].startswith("rule_")
+    assert len(rule_b["rule_id"]) == len("rule_") + 16
+    assert rule_b["preferred_doc_id"] == "doc_new"
+    assert rule_b["preferred_doc_title"] == "Demak Dalam Angka 2025"
+    assert rule_b["preferred_table_id"] == "tbl_new"
+    assert rule_b["indicator_key"] == "jumlah penduduk miskin"
+    assert rule_b["tahun"] == "2024"
+    assert rule_b["kecamatan"] == "Kabupaten Demak"
 
-    # Also verify set_authority_side="A"
+    # Switching set_authority_side="A" on same (indicator_key, tahun, kecamatan) reuses exact same rule_id
     auth_patch_a = client.patch(
         "/api/audit/findings/fnd_conflict_1",
         json={"status": "VERIFIED_REVISION", "set_authority_side": "A"},
         headers=ADMIN_HEADERS,
     )
     assert auth_patch_a.status_code == 200
-    assert auth_patch_a.json()["authority_rule"]["preferred_doc_id"] == "doc_old"
-    assert auth_patch_a.json()["authority_rule"]["preferred_table_id"] == "tbl_old"
+    rule_a = auth_patch_a.json()["authority_rule"]
+    assert rule_a["rule_id"] == rule_b["rule_id"]
+    assert rule_a["preferred_doc_id"] == "doc_old"
+    assert rule_a["preferred_table_id"] == "tbl_old"
 
 
 def test_audit_authority_rules_list_and_delete(monkeypatch):

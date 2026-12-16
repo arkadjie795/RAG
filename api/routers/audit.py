@@ -3,6 +3,8 @@ Data Consistency & Blind-Spot Audit Router for BPS Demak Command Center.
 Exposes audit summaries, findings triage, background audit execution, and
 chatbot authority-source rule management.
 """
+from datetime import datetime, timezone
+import hashlib
 import json
 import threading
 from typing import Any, Dict, List, Literal, Optional
@@ -20,6 +22,9 @@ router = APIRouter(prefix="/api/audit", tags=["Data Consistency & Audit"])
 
 _run_dispatch_lock = threading.Lock()
 _run_pending = False
+_pending_started_at: Optional[str] = None
+_pending_prev_started_at: Optional[str] = None
+_pending_prev_finished_at: Optional[str] = None
 
 
 class AuditPatchRequest(BaseModel):
@@ -113,8 +118,56 @@ def _load_table_contexts(finding: Dict[str, Any]) -> Dict[str, Optional[Dict[str
         return {"side_a": None, "side_b": None}
 
 
+def _build_authority_rule_id(
+    indicator_key: str,
+    tahun: Optional[str],
+    kecamatan: str,
+) -> str:
+    """Generates a deterministic rule_id per (indicator_key, tahun, kecamatan) to prevent duplicates."""
+    raw = "|".join([
+        (indicator_key or "").strip().lower(),
+        str(tahun or "").strip().lower(),
+        (kecamatan or "Kabupaten Demak").strip().lower(),
+    ])
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return f"rule_{digest}"
+
+
+def _current_run_status_snapshot() -> Dict[str, Any]:
+    """
+    Returns audit job telemetry, masking stale prior-run state while a scheduled
+    background audit run is waiting to enter AuditRunner.run_full_audit().
+    """
+    with _run_dispatch_lock:
+        pending = _run_pending
+        pending_started_at = _pending_started_at
+        prev_started = _pending_prev_started_at
+        prev_finished = _pending_prev_finished_at
+
+    snapshot = audit_job_state.to_dict()
+    worker_started = (
+        snapshot.get("status") == "RUNNING"
+        or snapshot.get("started_at") != prev_started
+        or snapshot.get("finished_at") != prev_finished
+    )
+    if pending and not worker_started:
+        return {
+            "status": "RUNNING",
+            "run_id": None,
+            "progress_pct": 5,
+            "current_phase": "Menjadwalkan pemindaian audit...",
+            "total_tables_scanned": 0,
+            "total_messages_scanned": 0,
+            "total_findings": 0,
+            "error_message": None,
+            "started_at": pending_started_at,
+            "finished_at": None,
+        }
+    return snapshot
+
+
 def _run_audit_background() -> None:
-    global _run_pending
+    global _run_pending, _pending_started_at, _pending_prev_started_at, _pending_prev_finished_at
     try:
         runner = AuditRunner()
         runner.run_full_audit(trigger_type="manual")
@@ -125,6 +178,9 @@ def _run_audit_background() -> None:
     finally:
         with _run_dispatch_lock:
             _run_pending = False
+            _pending_started_at = None
+            _pending_prev_started_at = None
+            _pending_prev_finished_at = None
 
 
 @router.get("/summary")
@@ -178,7 +234,7 @@ def trigger_audit_run(
     _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """Triggers a full data consistency & blind-spot audit in the background. Requires Admin Auth."""
-    global _run_pending
+    global _run_pending, _pending_started_at, _pending_prev_started_at, _pending_prev_finished_at
     with _run_dispatch_lock:
         with audit_job_state.lock:
             if audit_job_state.status == "RUNNING" or _run_pending:
@@ -187,25 +243,31 @@ def trigger_audit_run(
                     detail="Audit konsistensi data sedang berjalan. Tunggu hingga proses selesai.",
                 )
             _run_pending = True
+            _pending_started_at = datetime.now(timezone.utc).isoformat()
+            _pending_prev_started_at = audit_job_state.started_at
+            _pending_prev_finished_at = audit_job_state.finished_at
 
     try:
         background_tasks.add_task(_run_audit_background)
     except Exception:
         with _run_dispatch_lock:
             _run_pending = False
+            _pending_started_at = None
+            _pending_prev_started_at = None
+            _pending_prev_finished_at = None
         raise
 
     return {
         "status": "RUNNING",
         "message": "Audit konsistensi data dijadwalkan di latar belakang.",
-        "job": audit_job_state.to_dict(),
+        "job": _current_run_status_snapshot(),
     }
 
 
 @router.get("/run-status")
 def get_audit_run_status() -> Dict[str, Any]:
     """Returns real-time status and progress telemetry of the active/last audit run."""
-    return audit_job_state.to_dict()
+    return _current_run_status_snapshot()
 
 
 @router.patch("/findings/{finding_id}")
@@ -223,6 +285,12 @@ def patch_audit_finding(
                 f"Status temuan '{req.status}' tidak valid. "
                 f"Pilihan yang diizinkan: {sorted(VALID_FINDING_STATUSES)}"
             ),
+        )
+
+    if req.set_authority_side is not None and target_status != "VERIFIED_REVISION":
+        raise HTTPException(
+            status_code=400,
+            detail="set_authority_side hanya diperbolehkan ketika status adalah 'VERIFIED_REVISION'.",
         )
 
     store = AuditStore()
@@ -253,11 +321,14 @@ def patch_audit_finding(
             or existing.get(f"table_title_{suffix}")
             or finding_id
         ).strip()
+        tahun_val = existing.get("tahun")
+        kecamatan_val = str(existing.get("kecamatan") or "Kabupaten Demak")
 
         rule_payload = {
+            "rule_id": _build_authority_rule_id(indicator_key, tahun_val, kecamatan_val),
             "indicator_key": indicator_key,
-            "tahun": existing.get("tahun"),
-            "kecamatan": existing.get("kecamatan") or "Kabupaten Demak",
+            "tahun": tahun_val,
+            "kecamatan": kecamatan_val,
             "preferred_doc_id": preferred_doc_id,
             "preferred_doc_title": existing.get(f"doc_title_{suffix}"),
             "preferred_table_id": existing.get(f"table_id_{suffix}"),
@@ -266,26 +337,24 @@ def patch_audit_finding(
             "created_by": resolved_by,
         }
 
-    updated_finding = store.update_finding_status(
+    result = store.update_finding_with_authority(
         finding_id=finding_id,
         status=target_status,
         resolution_note=note,
         resolved_by=resolved_by,
+        authority_rule=rule_payload,
     )
+    updated_finding = result.get("finding")
     if not updated_finding:
         raise HTTPException(
             status_code=404,
             detail=f"Temuan audit '{finding_id}' tidak ditemukan.",
         )
 
-    authority_rule: Optional[Dict[str, Any]] = None
-    if rule_payload is not None:
-        authority_rule = store.upsert_authority_rule(rule_payload)
-
     return {
         "status": "success",
         "finding": updated_finding,
-        "authority_rule": authority_rule,
+        "authority_rule": result.get("authority_rule"),
     }
 
 

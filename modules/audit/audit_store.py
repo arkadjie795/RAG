@@ -458,6 +458,100 @@ class AuditStore:
             row = cur.fetchone()
             return _row_to_finding(row) if row else None
 
+    @staticmethod
+    def _validate_status(status: str) -> None:
+        if status not in VALID_FINDING_STATUSES:
+            raise ValueError(
+                f"Invalid finding status '{status}'. Must be one of: {sorted(VALID_FINDING_STATUSES)}"
+            )
+
+    @staticmethod
+    def _validate_authority_rule(rule: Dict[str, Any]) -> Dict[str, Any]:
+        indicator_key = str(rule.get("indicator_key") or "").strip()
+        preferred_doc_id = str(rule.get("preferred_doc_id") or "").strip()
+        if not indicator_key or not preferred_doc_id:
+            raise ValueError("indicator_key and preferred_doc_id are required")
+        return {
+            "rule_id": str(rule.get("rule_id") or f"rule_{uuid.uuid4().hex[:12]}"),
+            "indicator_key": indicator_key,
+            "tahun": rule.get("tahun"),
+            "kecamatan": str(rule.get("kecamatan") or "Kabupaten Demak"),
+            "preferred_doc_id": preferred_doc_id,
+            "preferred_doc_title": rule.get("preferred_doc_title"),
+            "preferred_table_id": rule.get("preferred_table_id"),
+            "reason": str(rule.get("reason") or ""),
+            "is_active": bool(rule.get("is_active", True)),
+            "created_by": rule.get("created_by"),
+        }
+
+    def _update_finding_status_on_cursor(
+        self,
+        cur,
+        finding_id: str,
+        status: str,
+        resolution_note: str,
+        resolved_by: str,
+    ) -> Optional[Dict[str, Any]]:
+        cur.execute(
+            f"""
+            UPDATE data_inconsistencies
+            SET status = %s,
+                resolution_note = %s,
+                resolved_by = %s,
+                updated_at = NOW()
+            WHERE finding_id = %s
+            RETURNING {_FINDING_COLUMNS};
+            """,
+            (status, resolution_note or "", resolved_by, finding_id),
+        )
+        row = cur.fetchone()
+        return _row_to_finding(row) if row else None
+
+    def _upsert_authority_rule_on_cursor(
+        self,
+        cur,
+        normalized_rule: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        cur.execute(
+            f"""
+            INSERT INTO data_authority_rules (
+                rule_id, indicator_key, tahun, kecamatan,
+                preferred_doc_id, preferred_doc_title, preferred_table_id,
+                reason, is_active, created_by
+            ) VALUES (
+                %s, %s, %s, %s,
+                %s, %s, %s,
+                %s, %s, %s
+            )
+            ON CONFLICT (rule_id) DO UPDATE SET
+                indicator_key = EXCLUDED.indicator_key,
+                tahun = EXCLUDED.tahun,
+                kecamatan = EXCLUDED.kecamatan,
+                preferred_doc_id = EXCLUDED.preferred_doc_id,
+                preferred_doc_title = EXCLUDED.preferred_doc_title,
+                preferred_table_id = EXCLUDED.preferred_table_id,
+                reason = EXCLUDED.reason,
+                is_active = EXCLUDED.is_active,
+                created_by = COALESCE(EXCLUDED.created_by, data_authority_rules.created_by),
+                updated_at = NOW()
+            RETURNING {_RULE_COLUMNS};
+            """,
+            (
+                normalized_rule["rule_id"],
+                normalized_rule["indicator_key"],
+                normalized_rule["tahun"],
+                normalized_rule["kecamatan"],
+                normalized_rule["preferred_doc_id"],
+                normalized_rule["preferred_doc_title"],
+                normalized_rule["preferred_table_id"],
+                normalized_rule["reason"],
+                normalized_rule["is_active"],
+                normalized_rule["created_by"],
+            ),
+        )
+        row = cur.fetchone()
+        return _row_to_rule(row)
+
     def update_finding_status(
         self,
         finding_id: str,
@@ -466,83 +560,54 @@ class AuditStore:
         resolved_by: str,
     ) -> Optional[Dict[str, Any]]:
         """Updates a finding's triage status and resolution note after validating status."""
-        if status not in VALID_FINDING_STATUSES:
-            raise ValueError(
-                f"Invalid finding status '{status}'. Must be one of: {sorted(VALID_FINDING_STATUSES)}"
-            )
-
+        self._validate_status(status)
         with get_db_cursor(commit=True) as cur:
-            cur.execute(
-                f"""
-                UPDATE data_inconsistencies
-                SET status = %s,
-                    resolution_note = %s,
-                    resolved_by = %s,
-                    updated_at = NOW()
-                WHERE finding_id = %s
-                RETURNING {_FINDING_COLUMNS};
-                """,
-                (status, resolution_note or "", resolved_by, finding_id),
+            return self._update_finding_status_on_cursor(
+                cur,
+                finding_id=finding_id,
+                status=status,
+                resolution_note=resolution_note,
+                resolved_by=resolved_by,
             )
-            row = cur.fetchone()
-            return _row_to_finding(row) if row else None
 
     def upsert_authority_rule(self, rule: Dict[str, Any]) -> Dict[str, Any]:
         """Creates or updates an authoritative source rule for the public RAG chatbot."""
-        indicator_key = str(rule.get("indicator_key") or "").strip()
-        preferred_doc_id = str(rule.get("preferred_doc_id") or "").strip()
-        if not indicator_key or not preferred_doc_id:
-            raise ValueError("indicator_key and preferred_doc_id are required")
+        normalized_rule = self._validate_authority_rule(rule)
+        with get_db_cursor(commit=True) as cur:
+            return self._upsert_authority_rule_on_cursor(cur, normalized_rule)
 
-        rule_id = str(rule.get("rule_id") or f"rule_{uuid.uuid4().hex[:12]}")
-        tahun = rule.get("tahun")
-        kecamatan = str(rule.get("kecamatan") or "Kabupaten Demak")
-        preferred_doc_title = rule.get("preferred_doc_title")
-        preferred_table_id = rule.get("preferred_table_id")
-        reason = str(rule.get("reason") or "")
-        is_active = bool(rule.get("is_active", True))
-        created_by = rule.get("created_by")
+    def update_finding_with_authority(
+        self,
+        finding_id: str,
+        status: str,
+        resolution_note: str,
+        resolved_by: str,
+        authority_rule: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically updates a finding's status and optionally upserts an authority rule in one transaction."""
+        self._validate_status(status)
+        normalized_rule = self._validate_authority_rule(authority_rule) if authority_rule is not None else None
 
         with get_db_cursor(commit=True) as cur:
-            cur.execute(
-                f"""
-                INSERT INTO data_authority_rules (
-                    rule_id, indicator_key, tahun, kecamatan,
-                    preferred_doc_id, preferred_doc_title, preferred_table_id,
-                    reason, is_active, created_by
-                ) VALUES (
-                    %s, %s, %s, %s,
-                    %s, %s, %s,
-                    %s, %s, %s
-                )
-                ON CONFLICT (rule_id) DO UPDATE SET
-                    indicator_key = EXCLUDED.indicator_key,
-                    tahun = EXCLUDED.tahun,
-                    kecamatan = EXCLUDED.kecamatan,
-                    preferred_doc_id = EXCLUDED.preferred_doc_id,
-                    preferred_doc_title = EXCLUDED.preferred_doc_title,
-                    preferred_table_id = EXCLUDED.preferred_table_id,
-                    reason = EXCLUDED.reason,
-                    is_active = EXCLUDED.is_active,
-                    created_by = COALESCE(EXCLUDED.created_by, data_authority_rules.created_by),
-                    updated_at = NOW()
-                RETURNING {_RULE_COLUMNS};
-                """,
-                (
-                    rule_id,
-                    indicator_key,
-                    tahun,
-                    kecamatan,
-                    preferred_doc_id,
-                    preferred_doc_title,
-                    preferred_table_id,
-                    reason,
-                    is_active,
-                    created_by,
-                ),
+            updated_finding = self._update_finding_status_on_cursor(
+                cur,
+                finding_id=finding_id,
+                status=status,
+                resolution_note=resolution_note,
+                resolved_by=resolved_by,
             )
-            row = cur.fetchone()
-            return _row_to_rule(row)
+            if not updated_finding:
+                return {"finding": None, "authority_rule": None}
+
+            upserted_rule = (
+                self._upsert_authority_rule_on_cursor(cur, normalized_rule)
+                if normalized_rule is not None
+                else None
+            )
+            return {
+                "finding": updated_finding,
+                "authority_rule": upserted_rule,
+            }
 
     def list_authority_rules(self, active_only: bool = True) -> List[Dict[str, Any]]:
         """Lists admin-configured chatbot authority rules."""
