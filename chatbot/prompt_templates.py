@@ -35,12 +35,20 @@ def format_rag_context(context_blocks: list) -> str:
         daerah = block.get("daerah", "Kabupaten Demak")
         judul_tabel = block.get("judul_tabel", "")
         isi = block.get("konten_lengkap", block.get("representasi_teks", ""))
-        
-        header = f"--- [DATA REFERENSI #{idx}] ---"
+        is_authoritative = bool(block.get("is_authoritative"))
+        authority_reason = str(block.get("authority_reason") or "").strip()
+
+        if is_authoritative:
+            header = f"--- [SUMBER RESMI PRIORITAS ADMIN BPS] [DATA REFERENSI #{idx}] ---"
+        else:
+            header = f"--- [DATA REFERENSI #{idx}] ---"
         meta_str = f"Publikasi: {doc} | Tahun: {tahun} | Halaman: {hal} | Wilayah: {daerah} | Tipe: {tipe.upper()}"
         if judul_tabel:
             meta_str += f"\nJudul Tabel: {judul_tabel}"
-        
+        if is_authoritative:
+            reason_text = authority_reason or "Ditetapkan admin BPS sebagai sumber rujukan utama."
+            meta_str += f"\nCatatan Otoritas: {reason_text}"
+
         formatted_texts.append(f"{header}\n{meta_str}\nIsi Data:\n{isi}")
 
     return "\n\n".join(formatted_texts)
