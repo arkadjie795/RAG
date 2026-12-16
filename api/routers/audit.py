@@ -315,12 +315,15 @@ def patch_audit_finding(
                 detail=f"Sisi {side} pada temuan '{finding_id}' tidak memiliki doc_id untuk dijadikan sumber otoritatif.",
             )
 
-        indicator_key = str(
-            existing.get("indicator_key")
-            or existing.get("row_label")
-            or existing.get(f"table_title_{suffix}")
+        raw_indicator = str(existing.get("indicator_key") or "").strip()
+        if raw_indicator.lower() == "unknown_indicator":
+            raw_indicator = ""
+        indicator_key = (
+            raw_indicator
+            or str(existing.get("row_label") or "").strip()
+            or str(existing.get(f"table_title_{suffix}") or "").strip()
             or finding_id
-        ).strip()
+        )
         tahun_val = existing.get("tahun")
         kecamatan_val = str(existing.get("kecamatan") or "Kabupaten Demak")
 

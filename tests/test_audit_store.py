@@ -869,3 +869,58 @@ def test_update_finding_with_authority_is_single_transaction_and_rolls_back(monk
     assert tx_commits == 2
     assert res_b["authority_rule"]["preferred_doc_id"] == "doc_b"
     assert len(state["authority_rules"]) == 1
+
+
+def test_ensure_schema_once_runs_lazily_resets_on_failure_and_skips_non_postgres(monkeypatch):
+    import modules.audit.audit_store as audit_store_mod
+
+    state = _make_fake_db(monkeypatch)
+    monkeypatch.setattr(AuditStore, "_schema_ensured", False)
+    monkeypatch.setattr(audit_store_mod.settings, "DB_CONNECTION", "pgsql", raising=False)
+
+    ensure_calls = []
+    orig_ensure = AuditStore.ensure_audit_schema
+
+    def counting_ensure(self):
+        ensure_calls.append(True)
+        return orig_ensure(self)
+
+    monkeypatch.setattr(AuditStore, "ensure_audit_schema", counting_ensure)
+
+    store = AuditStore()
+    store.get_summary()
+    store.list_findings()
+    store.get_finding("missing")
+    store.list_authority_rules()
+    assert len(ensure_calls) == 1
+    assert AuditStore._schema_ensured is True
+
+    # Failure during _ensure_schema_once leaves _schema_ensured=False so next call retries
+    monkeypatch.setattr(AuditStore, "_schema_ensured", False)
+    ensure_calls.clear()
+    should_fail = True
+
+    def flaky_ensure(self):
+        ensure_calls.append(True)
+        if should_fail:
+            raise RuntimeError("PostgreSQL booting")
+        return orig_ensure(self)
+
+    monkeypatch.setattr(AuditStore, "ensure_audit_schema", flaky_ensure)
+    with pytest.raises(RuntimeError, match="PostgreSQL booting"):
+        store.get_summary()
+    assert AuditStore._schema_ensured is False
+    assert len(ensure_calls) == 1
+
+    should_fail = False
+    store.get_summary()
+    assert AuditStore._schema_ensured is True
+    assert len(ensure_calls) == 2
+
+    # Non-PostgreSQL DB_CONNECTION skips DDL entirely
+    monkeypatch.setattr(AuditStore, "_schema_ensured", False)
+    monkeypatch.setattr(audit_store_mod.settings, "DB_CONNECTION", "sqlite", raising=False)
+    ensure_calls.clear()
+    store.get_summary()
+    assert len(ensure_calls) == 0
+    assert AuditStore._schema_ensured is False

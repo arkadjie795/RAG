@@ -3,7 +3,10 @@ API and Web Integration Module for BPS AI Chatbot.
 Provides lightweight interface ready for FastAPI, Flask, Streamlit, or webhook bots.
 """
 from typing import Dict, Any, Optional
+from loguru import logger
+from config.settings import settings
 from chatbot.bot import BPSChatbot
+from modules.audit.audit_store import AuditStore
 
 # Global singleton chatbot instance for API serving
 _global_bot: Optional[BPSChatbot] = None
@@ -77,6 +80,11 @@ try:
     async def lifespan(_app: FastAPI):
         # Warm up chatbot and background embedder at startup instead of on first user chat.
         get_chatbot()
+        if getattr(settings, "DB_CONNECTION", "").lower() in ("pgsql", "postgres", "postgresql"):
+            try:
+                AuditStore().ensure_audit_schema()
+            except Exception as exc:
+                logger.warning(f"[API Lifespan] Audit schema initialization skipped: {exc}")
         yield
 
     app = FastAPI(

@@ -522,3 +522,24 @@ def test_rag_feeder_pinned_citations_match_without_dokumen_sumber_metadata(monke
     assert out["citations"][0].get("is_authoritative") is True
 
 
+def test_lookup_authority_rules_ignores_unknown_indicator_rules(monkeypatch):
+    monkeypatch.setattr(settings, "DB_CONNECTION", "pgsql", raising=False)
+    rules_rows = [
+        ("r_unknown", "unknown_indicator", "2024", "Kabupaten Demak", "pub_bad", "Bad Pub", "tbl_bad", "Bad", True, "admin"),
+        ("r_cabai", "produksi cabai rawit", "2024", "Kabupaten Demak", "pub_cabai", "Hortikultura 2024", "tbl_cabai", "Resmi", True, "admin"),
+    ]
+
+    fake_db = _make_routing_db(
+        lambda sql, params: rules_rows if "data_authority_rules" in sql else []
+    )
+    monkeypatch.setattr("chatbot.rag_feeder.get_db_cursor", fake_db)
+
+    feeder = _make_feeder([])
+    # Query that does not match any canonical indicator (normalizes to "unknown_indicator")
+    assert feeder._lookup_authority_rules("Berapa jumlah sekolah dasar di Demak 2024?", "2024", None) == []
+
+    # Query containing the fallback indicator phrase matches r_cabai, never r_unknown
+    matched = feeder._lookup_authority_rules("Berapa produksi cabai rawit di Demak 2024?", "2024", None)
+    assert [r["rule_id"] for r in matched] == ["r_cabai"]
+
+

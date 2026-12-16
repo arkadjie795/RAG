@@ -345,29 +345,35 @@ class AuditRunner:
         return tables
 
     def _load_chat_messages(self, cur) -> List[Dict[str, Any]]:
-        cur.execute(
-            """
-            SELECT message_id, session_id, role, content, created_at
-            FROM (
+        try:
+            cur.execute(
+                """
                 SELECT message_id, session_id, role, content, created_at
-                FROM chat_messages
-                ORDER BY created_at DESC, message_id DESC
-                LIMIT %s
-            ) recent_msgs
-            ORDER BY session_id ASC, created_at ASC, message_id ASC;
-            """,
-            (self.max_chat_messages,),
-        )
-        return [
-            {
-                "message_id": row[0],
-                "session_id": row[1],
-                "role": row[2],
-                "content": row[3],
-                "created_at": row[4],
-            }
-            for row in cur.fetchall()
-        ]
+                FROM (
+                    SELECT message_id, session_id, role, content, created_at
+                    FROM chat_messages
+                    ORDER BY created_at DESC, message_id DESC
+                    LIMIT %s
+                ) recent_msgs
+                ORDER BY session_id ASC, created_at ASC, message_id ASC;
+                """,
+                (self.max_chat_messages,),
+            )
+            return [
+                {
+                    "message_id": row[0],
+                    "session_id": row[1],
+                    "role": row[2],
+                    "content": row[3],
+                    "created_at": row[4],
+                }
+                for row in cur.fetchall()
+            ]
+        except Exception as exc:
+            logger.warning(
+                f"[AuditRunner] Skipping chat_messages scan (blind-spot detector uses 0 messages): {exc}"
+            )
+            return []
 
     def _load_inputs(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
         with get_db_cursor() as cur:

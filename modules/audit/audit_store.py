@@ -2,12 +2,14 @@
 Non-destructive PostgreSQL persistence layer for Data Consistency & Blind Spot Audits.
 """
 import json
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from config.database import get_db_cursor
+from config.settings import settings
 
 
 VALID_FINDING_STATUSES = frozenset({
@@ -134,15 +136,35 @@ def _row_to_rule(row: tuple) -> Dict[str, Any]:
 class AuditStore:
     """Manages audit runs, inconsistency findings, and chatbot authority rules in PostgreSQL."""
 
+    _schema_lock = threading.Lock()
+    _schema_ensured = False
+
     def ensure_audit_schema(self) -> None:
         """Non-destructively creates audit tables and indexes from postgres_schema.sql."""
         statements = _load_audit_ddl_statements()
         with get_db_cursor(commit=True) as cur:
             for stmt in statements:
                 cur.execute(stmt)
+        AuditStore._schema_ensured = True
+
+    def _ensure_schema_once(self) -> None:
+        """Lazily creates audit tables once per process when PostgreSQL is configured."""
+        if getattr(settings, "DB_CONNECTION", "").lower() not in ("pgsql", "postgres", "postgresql"):
+            return
+        if AuditStore._schema_ensured:
+            return
+        with AuditStore._schema_lock:
+            if AuditStore._schema_ensured:
+                return
+            try:
+                self.ensure_audit_schema()
+            except Exception:
+                AuditStore._schema_ensured = False
+                raise
 
     def create_run(self, trigger_type: str = "manual") -> str:
         """Creates a new audit run record in RUNNING state and returns its run_id."""
+        self._ensure_schema_once()
         run_id = f"run_{uuid.uuid4().hex[:12]}"
         with get_db_cursor(commit=True) as cur:
             cur.execute(
@@ -316,6 +338,7 @@ class AuditStore:
 
     def get_summary(self) -> Dict[str, Any]:
         """Returns aggregated audit KPI counts, breakdown by type/status, and latest run info."""
+        self._ensure_schema_once()
         by_status: Dict[str, int] = {}
         by_type: Dict[str, int] = {}
         open_by_type: Dict[str, int] = {}
@@ -393,6 +416,7 @@ class AuditStore:
         offset: int = 0,
     ) -> Dict[str, Any]:
         """Lists paginated audit findings filtered by type, status, severity, year, or search text."""
+        self._ensure_schema_once()
         safe_limit = max(1, min(int(limit), 200))
         safe_offset = max(0, int(offset))
 
@@ -450,6 +474,7 @@ class AuditStore:
 
     def get_finding(self, finding_id: str) -> Optional[Dict[str, Any]]:
         """Fetches a single audit finding by finding_id, or None if missing."""
+        self._ensure_schema_once()
         with get_db_cursor() as cur:
             cur.execute(
                 f"SELECT {_FINDING_COLUMNS} FROM data_inconsistencies WHERE finding_id = %s;",
@@ -611,6 +636,7 @@ class AuditStore:
 
     def list_authority_rules(self, active_only: bool = True) -> List[Dict[str, Any]]:
         """Lists admin-configured chatbot authority rules."""
+        self._ensure_schema_once()
         where_sql = "WHERE is_active = TRUE" if active_only else ""
         with get_db_cursor() as cur:
             cur.execute(

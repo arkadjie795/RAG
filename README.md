@@ -27,6 +27,7 @@ Skrip ini otomatis menyalakan backend FastAPI (port `8000`), frontend Vite (port
   2. **Data & Table Explorer (`/admin/data`)**: Penjelajah data tabel hasil ekstraksi, filter per kecamatan, dan drawer samping **"Proof of Data"** untuk memverifikasi sel mentah di database PostgreSQL (memastikan `-` berstatus `NIL` bukan `0`).
   3. **Vector Observability (`/admin/vector`)**: Telemetri jumlah vector chunks di pgvector, persistent embedding cache, dan form live playground pengujian kueri pencarian semantik (RRF).
   4. **System Logs & Telemetry (`/admin/logs`)**: Pemantau log konsol real-time dengan pewarnaan level loguru (INFO, WARNING, ERROR), tombol pause stream, dan kesehatan server.
+  5. **Audit & Konsistensi Data (`/admin/audit`)**: Pemantau otomatis ketidaksinkronan data antar-publikasi PDF, selisih PDF vs Web API BPS, anomali ekstraksi tabel, dan *blind spot* pertanyaan chatbot, lengkap dengan drawer inspeksi side-by-side, penetapan publikasi otoritatif chatbot (`data_authority_rules`), serta pemicu re-sync 1 publikasi.
 
 ---
 
@@ -59,6 +60,12 @@ docker compose up -d --build
 ## Changelog
 
 ### 2026-12-16
+- **Dashboard Audit Konsistensi Data, Deteksi Blind Spot Chatbot, & Override Sumber Otoritatif (`/admin/audit`)**:
+  - Menambahkan skema audit non-destruktif (`data_audit_runs`, `data_inconsistencies`, `data_authority_rules`) pada [`modules/storage/postgres_schema.sql`](modules/storage/postgres_schema.sql) beserta layer persistensi idempoten di [`modules/audit/audit_store.py`](modules/audit/audit_store.py) yang mempertahankan status *triage* non-`OPEN` antar pemindaian dan menginisialisasi skema secara aman saat startup/pembacaan awal.
+  - Membangun mesin normalisasi & 4 detektor deterministik di [`modules/audit/`](modules/audit/runner.py): konflik antar-publikasi PDF (`CROSS_PUBLICATION`), selisih PDF vs Web API BPS (`PDF_VS_API`), anomali ekstraksi/tabel kosong (`EXTRACTION_ANOMALY`), dan *blind spot* pertanyaan chatbot (`CHAT_BLIND_SPOT`).
+  - Menambahkan router audit di [`api/routers/audit.py`](api/routers/audit.py) serta endpoint re-sync terarah 1 publikasi `POST /api/ingestion/resync/{publication_id}` di [`api/routers/ingestion.py`](api/routers/ingestion.py) (re-download, re-ekstraksi, & re-embed terisolasi tanpa menghapus tabel publikasi lain).
+  - Mengintegrasikan override aturan sumber otoritatif `data_authority_rules` ke [`chatbot/rag_feeder.py`](chatbot/rag_feeder.py) dan [`chatbot/prompt_templates.py`](chatbot/prompt_templates.py) sehingga publikasi prioritas admin disematkan sebagai `[SUMBER RESMI PRIORITAS ADMIN BPS]` di konteks RAG chatbot.
+  - Membangun antarmuka command center audit pada [`DataAuditView.vue`](frontend/src/views/admin/DataAuditView.vue) dan [`AuditFindingDrawer.vue`](frontend/src/components/admin/audit/AuditFindingDrawer.vue) (KPI per kategori, filter, perbandingan side-by-side, penetapan sumber utama chatbot, penampil PDF, dan re-sync publikasi).
 - **Perbaikan Latensi Cold-Start, FTS Seq-Scan, & Gemini 429 Cooldown**:
   - Menambahkan `threading.Lock()` dan fast-path `local_files_only=True` pada `VectorEmbedder._init_model()` di [`modules/vectorization/embedder.py`](modules/vectorization/embedder.py) untuk mencegah race condition double-load dan pengecekan jaringan berulang ke HuggingFace.
   - Menambahkan `lifespan` startup warmup di [`chatbot/api.py`](chatbot/api.py) dan persistent volume `hf_cache:/root/.cache/huggingface` di [`docker-compose.yml`](docker-compose.yml) agar model embedding langsung siap saat container boot dan tidak terhapus saat rebuild.

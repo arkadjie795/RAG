@@ -538,3 +538,101 @@ def test_cors_allows_patch_method():
     assert preflight.status_code == 200
     allow_methods = preflight.headers.get("access-control-allow-methods", "")
     assert "PATCH" in allow_methods
+
+
+def test_patch_finding_unknown_indicator_falls_back_to_row_or_table_title(monkeypatch):
+    unknown_ind_finding = {
+        "finding_id": "fnd_unk_1",
+        "finding_type": "CROSS_PUBLICATION",
+        "severity": "MEDIUM",
+        "indicator_key": "unknown_indicator",
+        "tahun": "2024",
+        "kecamatan": "Kabupaten Demak",
+        "doc_id_a": "doc_a",
+        "doc_title_a": "Pub A",
+        "table_id_a": "tbl_a",
+        "table_title_a": "Tabel Cabai Rawit",
+        "doc_id_b": "doc_b",
+        "doc_title_b": "Pub B",
+        "table_id_b": "tbl_b",
+        "table_title_b": "Tabel Produksi Cabai Rawit 2024",
+        "row_label": "Cabai Rawit",
+        "status": "OPEN",
+    }
+    unknown_ind_no_row = {
+        **unknown_ind_finding,
+        "finding_id": "fnd_unk_2",
+        "row_label": "   ",
+    }
+
+    captured = []
+
+    def fake_get_finding(self, fid):
+        if fid == "fnd_unk_1":
+            return unknown_ind_finding
+        if fid == "fnd_unk_2":
+            return unknown_ind_no_row
+        return None
+
+    def fake_update_with_authority(
+        self, finding_id, status, resolution_note, resolved_by, authority_rule=None
+    ):
+        captured.append(authority_rule)
+        return {
+            "finding": {**unknown_ind_finding, "finding_id": finding_id, "status": status},
+            "authority_rule": dict(authority_rule) if authority_rule else None,
+        }
+
+    monkeypatch.setattr(AuditStore, "get_finding", fake_get_finding)
+    monkeypatch.setattr(AuditStore, "update_finding_with_authority", fake_update_with_authority)
+
+    resp1 = client.patch(
+        "/api/audit/findings/fnd_unk_1",
+        json={"status": "VERIFIED_REVISION", "set_authority_side": "B"},
+        headers=ADMIN_HEADERS,
+    )
+    assert resp1.status_code == 200
+    assert captured[0]["indicator_key"] == "Cabai Rawit"
+
+    resp2 = client.patch(
+        "/api/audit/findings/fnd_unk_2",
+        json={"status": "VERIFIED_REVISION", "set_authority_side": "B"},
+        headers=ADMIN_HEADERS,
+    )
+    assert resp2.status_code == 200
+    assert captured[1]["indicator_key"] == "Tabel Produksi Cabai Rawit 2024"
+
+
+def test_api_lifespan_ensures_audit_schema_and_survives_errors(monkeypatch):
+    import asyncio
+    import chatbot.api as chatbot_api_mod
+
+    monkeypatch.setattr(chatbot_api_mod, "get_chatbot", lambda: None)
+
+    async def _run_lifespan():
+        async with chatbot_api_mod.lifespan(chatbot_api_mod.app):
+            pass
+
+    calls = []
+
+    def fake_ensure_ok(self):
+        calls.append("ok")
+
+    monkeypatch.setattr(chatbot_api_mod.settings, "DB_CONNECTION", "pgsql", raising=False)
+    monkeypatch.setattr(AuditStore, "ensure_audit_schema", fake_ensure_ok)
+    asyncio.run(_run_lifespan())
+    assert calls == ["ok"]
+
+    # Startup must survive when PostgreSQL is offline / raises
+    def fake_ensure_fail(self):
+        calls.append("fail")
+        raise RuntimeError("DB unreachable at startup")
+
+    monkeypatch.setattr(AuditStore, "ensure_audit_schema", fake_ensure_fail)
+    asyncio.run(_run_lifespan())
+    assert calls == ["ok", "fail"]
+
+    # Non-PostgreSQL DB_CONNECTION skips audit schema DDL
+    monkeypatch.setattr(chatbot_api_mod.settings, "DB_CONNECTION", "sqlite", raising=False)
+    asyncio.run(_run_lifespan())
+    assert calls == ["ok", "fail"]

@@ -468,3 +468,36 @@ def test_audit_job_state_to_dict_has_expected_keys():
     assert expected_keys.issubset(snap.keys())
     assert snap["status"] == "IDLE"
     assert snap["progress_pct"] == 0
+
+
+def test_runner_survives_missing_chat_messages_table_and_runs_detectors_1_to_3(monkeypatch):
+    publications, tables, _ = _sample_dataset()
+
+    class MissingChatTableCursor(FakeRunnerCursor):
+        def execute(self, sql, params=None):
+            if "FROM CHAT_MESSAGES" in " ".join(sql.split()).upper():
+                raise RuntimeError('relation "chat_messages" does not exist')
+            return super().execute(sql, params)
+
+    fake_cur = MissingChatTableCursor(publications, tables, [])
+
+    @contextmanager
+    def fake_get_db_cursor(database=None, commit=False):
+        yield fake_cur
+
+    monkeypatch.setattr("modules.audit.runner.get_db_cursor", fake_get_db_cursor)
+
+    store = RecordingAuditStore()
+    job_state = AuditJobState()
+    runner = AuditRunner(store=store, job_state=job_state)
+    result = runner.run_full_audit(trigger_type="manual")
+
+    assert result["status"] == "COMPLETED"
+    assert result["total_tables_scanned"] == len(tables)
+    assert result["total_messages_scanned"] == 0
+    persisted_types = {f["finding_type"] for f in store.replaced_calls[0]["findings"]}
+    assert persisted_types == {
+        "CROSS_PUBLICATION",
+        "PDF_VS_API",
+        "EXTRACTION_ANOMALY",
+    }

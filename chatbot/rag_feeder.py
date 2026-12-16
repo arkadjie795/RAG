@@ -376,6 +376,8 @@ class RAGFeeder:
                 continue
 
             r_ind = str(row[1] or "").strip().lower()
+            if not r_ind or r_ind == "unknown_indicator":
+                continue
             ind_phrase = r_ind.replace("_", " ")
             if r_ind != indicator_key:
                 if indicator_key in CANONICAL_INDICATOR_KEYS:

@@ -89,6 +89,16 @@ const hasActiveFilters = computed(() =>
   Boolean(filterType.value || filterStatus.value || filterSeverity.value || filterTahun.value || filterSearch.value)
 )
 
+const failedRunMessage = computed(() => {
+  if (runStatus.value.status === 'FAILED') {
+    return runStatus.value.error_message || runStatus.value.current_phase || 'Proses audit gagal dijalankan.'
+  }
+  if (summary.value.latest_run?.status === 'FAILED') {
+    return summary.value.latest_run.error_message || 'Audit terakhir berakhir dengan status FAILED.'
+  }
+  return ''
+})
+
 // Authority Rules State
 const authorityRules = ref([])
 const isLoadingRules = ref(false)
@@ -248,7 +258,9 @@ async function fetchAuthorityRules() {
   }
 }
 
-async function pollAuditRunStatus() {
+async function pollAuditRunStatus({ refreshOnFinish } = {}) {
+  const wasRunning = runStatus.value.status === 'RUNNING' || Boolean(auditPollTimer)
+  const shouldRefresh = refreshOnFinish ?? wasRunning
   try {
     const status = await getAuditRunStatus()
     runStatus.value = status
@@ -256,7 +268,10 @@ async function pollAuditRunStatus() {
       scheduleAuditPoll()
     } else {
       stopAuditPoll()
-      await Promise.all([fetchSummary(), fetchFindings(), fetchAuthorityRules()])
+      if (shouldRefresh) {
+        actionNotice.value = ''
+        await refreshAll()
+      }
     }
   } catch {
     stopAuditPoll()
@@ -265,7 +280,7 @@ async function pollAuditRunStatus() {
 
 function scheduleAuditPoll() {
   stopAuditPoll()
-  auditPollTimer = setTimeout(pollAuditRunStatus, 1500)
+  auditPollTimer = setTimeout(() => pollAuditRunStatus({ refreshOnFinish: true }), 1500)
 }
 
 function stopAuditPoll() {
@@ -473,7 +488,7 @@ function switchTab(tab) {
 
 onMounted(async () => {
   await refreshAll()
-  await pollAuditRunStatus()
+  await pollAuditRunStatus({ refreshOnFinish: false })
 })
 
 onBeforeUnmount(() => {
@@ -550,11 +565,34 @@ onBeforeUnmount(() => {
             <Clock class="w-3.5 h-3.5 text-slate-400" />
             <span>Audit Terakhir: {{ formatAuditTimestamp(summary.latest_run.finished_at || summary.latest_run.started_at) }}</span>
           </span>
-          <span>Status: <strong class="font-mono text-slate-900">{{ summary.latest_run.status }}</strong></span>
+          <span>
+            Status:
+            <strong
+              class="font-mono"
+              :class="summary.latest_run.status === 'FAILED' ? 'text-rose-700' : 'text-slate-900'"
+            >{{ summary.latest_run.status }}</strong>
+          </span>
           <span>Tabel Dipindai: <strong class="font-mono text-slate-900">{{ summary.latest_run.total_tables_scanned }}</strong></span>
           <span>Pesan Chat Dipindai: <strong class="font-mono text-slate-900">{{ summary.latest_run.total_messages_scanned }}</strong></span>
         </div>
-        <span v-if="actionNotice" class="text-sky-700 font-semibold">{{ actionNotice }}</span>
+      </div>
+
+      <div
+        v-if="runStatus.status !== 'RUNNING' && failedRunMessage"
+        class="bg-rose-50 border border-rose-200 rounded-xl px-4 py-2.5 flex items-start space-x-2 text-xs text-rose-800"
+      >
+        <AlertCircle class="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+        <div>
+          <span class="font-bold">Audit terakhir gagal:</span>
+          <span class="ml-1">{{ failedRunMessage }}</span>
+        </div>
+      </div>
+
+      <div
+        v-if="actionNotice"
+        class="bg-sky-50 border border-sky-200 rounded-xl px-4 py-2 text-xs text-sky-800 font-semibold"
+      >
+        {{ actionNotice }}
       </div>
 
       <!-- TAB SWITCHER -->
