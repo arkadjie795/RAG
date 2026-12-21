@@ -184,7 +184,7 @@ def _run_audit_background() -> None:
 
 
 @router.get("/summary")
-def get_audit_summary() -> Dict[str, Any]:
+def get_audit_summary(_user: Dict[str, Any] = Depends(check_ingestion_auth)) -> Dict[str, Any]:
     """Returns aggregated KPI counts, breakdowns by type/status, and latest audit run info."""
     return AuditStore().get_summary()
 
@@ -198,6 +198,7 @@ def list_audit_findings(
     search: Optional[str] = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """Lists paginated audit findings filtered by type, status, severity, year, or search text."""
     return AuditStore().list_findings(
@@ -212,7 +213,10 @@ def list_audit_findings(
 
 
 @router.get("/findings/{finding_id}")
-def get_audit_finding_detail(finding_id: str) -> Dict[str, Any]:
+def get_audit_finding_detail(
+    finding_id: str,
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """Returns full details of a single audit finding plus optional side-by-side table context."""
     finding = AuditStore().get_finding(finding_id)
     if not finding:
@@ -265,7 +269,7 @@ def trigger_audit_run(
 
 
 @router.get("/run-status")
-def get_audit_run_status() -> Dict[str, Any]:
+def get_audit_run_status(_user: Dict[str, Any] = Depends(check_ingestion_auth)) -> Dict[str, Any]:
     """Returns real-time status and progress telemetry of the active/last audit run."""
     return _current_run_status_snapshot()
 
@@ -364,6 +368,7 @@ def patch_audit_finding(
 @router.get("/authority-rules")
 def list_authority_rules(
     active_only: bool = Query(default=True),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """Lists admin-configured chatbot authority rules."""
     items = AuditStore().list_authority_rules(active_only=active_only)

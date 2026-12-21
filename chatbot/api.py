@@ -148,8 +148,24 @@ try:
 
     @app.post("/api/chat")
     def api_chat(req: ChatRequest):
-        res = handle_chat_request(req.model_dump())
-        return res
+        from config.database import DatabaseUnavailableError, is_db_connection_error
+        try:
+            res = handle_chat_request(req.model_dump())
+            return res
+        except DatabaseUnavailableError as exc:
+            logger.error(f"[API /api/chat] Database unavailable: {exc}")
+            raise HTTPException(
+                status_code=503,
+                detail="Layanan basis data statistik sedang tidak tersedia. Silakan coba beberapa saat lagi.",
+            )
+        except Exception as exc:
+            if is_db_connection_error(exc):
+                logger.error(f"[API /api/chat] Database connection failure: {exc}")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Layanan basis data statistik sedang tidak tersedia. Silakan coba beberapa saat lagi.",
+                )
+            raise
 
     @app.post("/api/chat/stream")
     def api_chat_stream(req: ChatRequest):

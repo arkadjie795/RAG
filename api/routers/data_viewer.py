@@ -11,9 +11,10 @@ import re
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 import json
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from loguru import logger
+from api.routers.ingestion import check_ingestion_auth
 from config.database import get_db_connection, get_db_cursor
 from config.settings import settings
 
@@ -272,7 +273,8 @@ def get_publications_list(
     tahun: Optional[str] = Query(None, description="Filter tahun rilis publikasi"),
     kategori: Optional[str] = Query(None, description="Filter kategori data"),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0)
+    offset: int = Query(0, ge=0),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """
     Returns list of official BPS publications with metadata,
@@ -425,7 +427,10 @@ def get_publications_list(
 
 
 @router.get("/publication/{doc_id}/tables")
-def get_publication_tables(doc_id: str) -> Dict[str, Any]:
+def get_publication_tables(
+    doc_id: str,
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """
     Returns list of granular statistical tables belonging to a specific publication.
     Sorted by page number (halaman).
@@ -476,7 +481,10 @@ def get_publication_tables(doc_id: str) -> Dict[str, Any]:
 
 
 @router.get("/publication/{doc_id}/verify")
-def verify_publication(doc_id: str) -> Dict[str, Any]:
+def verify_publication(
+    doc_id: str,
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """
     Verifies the physical publication file on disk, its checksum, page count,
     and PostgreSQL ingestion completeness.
@@ -627,7 +635,10 @@ def resolve_safe_publication_pdf_path(
 
 
 @router.get("/publication/{doc_id}/conversion-preview")
-def get_publication_conversion_preview(doc_id: str) -> Dict[str, Any]:
+def get_publication_conversion_preview(
+    doc_id: str,
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """
     Returns a human-readable conversion preview of a publication:
     - Clean narrative prose grouped by page & chapter (from vector_chunks tipe_konten='teks_naratif')
@@ -809,7 +820,8 @@ def get_statistical_tables(
     kategori: Optional[str] = Query(None, description="Filter kategori data"),
     doc_id: Optional[str] = Query(None, description="Filter berdasarkan ID publikasi"),
     limit: int = Query(20, ge=1, le=100),
-    offset: int = Query(0, ge=0)
+    offset: int = Query(0, ge=0),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """
     Returns granular statistical tables extracted from BPS publications.
@@ -1041,7 +1053,10 @@ def _sanitize_csv_cell(val: str) -> str:
 
 
 @router.get("/table/{table_id}")
-def get_table_detail(table_id: str) -> Dict[str, Any]:
+def get_table_detail(
+    table_id: str,
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """
     Returns full granular table data for Proof of Data Drawer.
     Includes headers, aligned human-readable cells with exact NIL vs 0 status, and natural language text.
@@ -1271,6 +1286,7 @@ def get_bps_api_tables(
     tahun: Optional[str] = Query(None, description="Filter tahun rujukan"),
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """
     Returns Official BPS Web API tables (Static & Dynamic) separated from PDF-extracted tables,
@@ -1422,6 +1438,7 @@ def cross_check_bps_table_with_pdf(
     table_id: str,
     pdf_table_id: Optional[str] = Query(None, description="ID tabel hasil ekstraksi PDF pembanding"),
     search_pdf: Optional[str] = Query(None, description="Kata kunci pencarian manual tabel PDF pembanding"),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
 ) -> Dict[str, Any]:
     """
     Compares an Official BPS Web API table against matching PDF-extracted publication tables

@@ -11,6 +11,7 @@ import {
   getAuthorityRules,
   deleteAuthorityRule,
   resyncPublication,
+  streamPublicChatMessage,
 } from '../src/lib/api.js';
 
 function makeMemoryStorage(initial = {}) {
@@ -144,4 +145,65 @@ test('resyncPublication posts to /api/ingestion/resync/{id} with force_download 
     assert.equal(calls[0].options.headers.Authorization, 'Bearer bps_admin_sync');
     assert.deepEqual(JSON.parse(calls[0].options.body), { force_download: true });
   });
+});
+
+test('streamPublicChatMessage handles trailing SSE buffer without newline and HTTP 503 detail', async () => {
+  const originalFetch = globalThis.fetch;
+  const encoder = new TextEncoder();
+  const sseChunk = encoder.encode('data: {"type":"token","token":"Halo Demak"}');
+  let readCount = 0;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    body: {
+      getReader: () => ({
+        read: async () => (readCount++ === 0 ? { done: false, value: sseChunk } : { done: true, value: undefined }),
+      }),
+    },
+  });
+  let received = '';
+  try {
+    await streamPublicChatMessage({ message: 'halo' }, (t) => { received += t; });
+    assert.equal(received, 'Halo Demak');
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 503,
+      statusText: 'Service Unavailable',
+      json: async () => ({ detail: 'Basis data offline sementara' }),
+    });
+    await assert.rejects(
+      () => streamPublicChatMessage({ message: 'data' }),
+      (err) => err.status === 503 && /Basis data offline sementara/.test(err.message)
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('streamPublicChatMessage throws meaningful error on SSE error event', async () => {
+  const originalFetch = globalThis.fetch;
+  const encoder = new TextEncoder();
+  const sseChunks = [
+    encoder.encode('data: {"type":"status","message":"Mencari data statistik..."}\n\n'),
+    encoder.encode('data: {"type":"error","error_code":"DB_UNAVAILABLE","message":"Basis data offline"}\n\n'),
+  ];
+  let idx = 0;
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    body: {
+      getReader: () => ({
+        read: async () => (idx < sseChunks.length ? { done: false, value: sseChunks[idx++] } : { done: true, value: undefined }),
+      }),
+    },
+  });
+  try {
+    await assert.rejects(
+      () => streamPublicChatMessage({ message: 'test' }),
+      /Basis data offline/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

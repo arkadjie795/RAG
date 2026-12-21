@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/ingestion", tags=["Data Ingestion & Scraper Hub"
 
 def check_ingestion_auth(authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
     """Guards ingestion endpoints requiring authenticated Admin session or token."""
-    from api.routers.auth import verify_token, JWT_SECRET
+    from api.routers.auth import verify_token, is_dev_auth_enabled
     if not authorization:
         raise HTTPException(
             status_code=401,
@@ -22,8 +22,16 @@ def check_ingestion_auth(authorization: Optional[str] = Header(None)) -> Dict[st
         )
     token = authorization.replace("Bearer ", "").strip()
     user = verify_token(authorization)
-    if user or token in ("dev_token_bps_3321", JWT_SECRET) or token.startswith("bps_admin_"):
-        return user or {"username": "admin", "role": "admin"}
+    if user:
+        role = (user.get("role") or "admin").strip().lower()
+        if role not in ("admin", "staff", "editor", "pegawai"):
+            raise HTTPException(
+                status_code=403,
+                detail="Akses ditolak: Role pengguna tidak memiliki izin Admin BPS."
+            )
+        return user
+    if is_dev_auth_enabled() and token == "dev_token_bps_3321":
+        return {"username": "dev_admin", "role": "admin", "source": "dev_token"}
     raise HTTPException(
         status_code=403,
         detail="Akses ditolak: Token autentikasi Admin tidak valid atau telah kedaluwarsa."
@@ -274,7 +282,7 @@ def _run_crawler_task(mode: str, max_pages: int, pdf_path: Optional[str]):
 
 
 @router.get("/status")
-def get_ingestion_status() -> Dict[str, Any]:
+def get_ingestion_status(_user: Dict[str, Any] = Depends(check_ingestion_auth)) -> Dict[str, Any]:
     """Returns real-time status, progress percentage, and logs of crawler job."""
     return job_manager.to_dict()
 

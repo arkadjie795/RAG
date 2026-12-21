@@ -20,8 +20,8 @@ services:
       - DB_HOST=${DB_HOST:-10.133.21.24}
       - DB_PORT=${DB_PORT:-5433}
       - DB_DATABASE=${DB_DATABASE:-bps_rag3321}
-      - DB_USERNAME=${DB_USERNAME:-bpsdemak}
-      - DB_PASSWORD=${DB_PASSWORD:-demak3321}
+      - DB_USERNAME=${DB_USERNAME:-}
+      - DB_PASSWORD=${DB_PASSWORD:-}
       - DB_TIMEOUT=${DB_TIMEOUT:-10}
       # AI Model Provider
       - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
@@ -33,7 +33,9 @@ services:
       - SIPETRA_CLIENT_SECRET=${SIPETRA_CLIENT_SECRET:-}
       - SIPETRA_REDIRECT_URI=${SIPETRA_REDIRECT_URI:-http://localhost:8000/api/auth/sipetra/callback}
       - SIPETRA_BASE_URL=${SIPETRA_BASE_URL:-https://bpsdemak.com}
-      - ADMIN_JWT_SECRET=${ADMIN_JWT_SECRET:-supersecret_jwt_bps_demak_3321}
+      - ADMIN_JWT_SECRET=${ADMIN_JWT_SECRET:-}
+      - APP_ENV=${APP_ENV:-production}
+      - ENABLE_MOCK_LOGIN=${ENABLE_MOCK_LOGIN:-false}
       # Retrieval & RAG Parameters
       - TOP_K_CHUNKS=${TOP_K_CHUNKS:-4}
       - SCORE_THRESHOLD=${SCORE_THRESHOLD:-0.30}

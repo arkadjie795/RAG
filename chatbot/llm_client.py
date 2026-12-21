@@ -44,8 +44,8 @@ class LLMClient:
         if self.provider == "gemini":
             api_key = bot_config.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
             if not api_key:
-                logger.warning("[LLMClient] No GEMINI_API_KEY found in environment. Falling back to Dry-Run/Mock response.")
-                return self._generate_mock(prompt, system_prompt, reason="GEMINI_API_KEY is not set in .env")
+                logger.error("[LLMClient] GEMINI_API_KEY is not set in environment.")
+                return "[Error Konfigurasi Gemini]: GEMINI_API_KEY belum dikonfigurasi pada .env. Silakan atur API key atau set LLM_PROVIDER=mock untuk mode simulasi."
             return self._call_gemini(prompt, system_prompt, api_key)
 
         elif self.provider in ("openai", "groq", "ollama"):
@@ -55,15 +55,15 @@ class LLMClient:
             return self._generate_mock(prompt, system_prompt, reason="Configured in MOCK mode")
 
         else:
-            logger.warning(f"[LLMClient] Unknown provider '{self.provider}'. Falling back to mock.")
-            return self._generate_mock(prompt, system_prompt, reason=f"Unsupported provider {self.provider}")
+            logger.error(f"[LLMClient] Unsupported LLM_PROVIDER '{self.provider}'.")
+            return f"[Error Konfigurasi LLM]: Provider '{self.provider}' tidak dikenal. Pilihan valid: gemini, openai, groq, ollama, mock."
 
     def stream_generate(self, prompt: str, system_prompt: str):
         """Yields text tokens in real time from the configured provider."""
         if self.provider == "gemini":
             api_key = bot_config.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY")
             if not api_key:
-                yield self._generate_mock(prompt, system_prompt, reason="GEMINI_API_KEY is not set in .env")
+                yield "[Error Konfigurasi Gemini]: GEMINI_API_KEY belum dikonfigurasi pada .env. Silakan atur API key atau set LLM_PROVIDER=mock untuk mode simulasi."
                 return
             yield from self._stream_gemini(prompt, system_prompt, api_key)
         else:
@@ -185,56 +185,90 @@ class LLMClient:
         return f"[Error Gemini API]: Semua model gagal merespons ({last_error}). Silakan periksa koneksi internet atau kuota API Key Anda."
 
     def _call_openai_compatible(self, prompt: str, system_prompt: str) -> str:
-        """Invokes OpenAI, Groq, or Ollama via standard chat completions format."""
+        """Invokes OpenAI, Groq, or Ollama via standard chat completions format with fallback models."""
+        
+        # Model candidates per provider (ordered by preference)
+        groq_fallback_models = [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "llama3-8b-8192",
+            "llama3-70b-8192",
+            "gemma2-9b-it",
+            "mixtral-8x7b-32768"
+        ]
+        
         if self.provider == "openai":
             base_url = bot_config.OPENAI_BASE_URL or "https://api.openai.com/v1"
             api_key = bot_config.OPENAI_API_KEY or os.getenv("OPENAI_API_KEY")
             model = bot_config.OPENAI_MODEL
+            model_candidates = [model]
         elif self.provider == "groq":
             base_url = "https://api.groq.com/openai/v1"
             api_key = bot_config.GROQ_API_KEY or os.getenv("GROQ_API_KEY")
-            model = bot_config.GROQ_MODEL
+            configured_fallbacks = getattr(bot_config, 'GROQ_FALLBACK_MODELS', None) or []
+            model_candidates = list(dict.fromkeys(
+                [m for m in [bot_config.GROQ_MODEL, *configured_fallbacks, *groq_fallback_models] if m]
+            ))
         elif self.provider == "ollama":
             base_url = f"{bot_config.OLLAMA_BASE_URL}/v1"
             api_key = "ollama"
             model = bot_config.OLLAMA_MODEL
+            model_candidates = [model]
         else:
-            return self._generate_mock(prompt, system_prompt, reason="Invalid provider mapping")
+            return f"[Error Konfigurasi LLM]: Provider '{self.provider}' tidak valid."
 
         if not api_key and self.provider != "ollama":
-            logger.warning(f"[LLMClient] No API key found for provider '{self.provider}'. Falling back to Mock mode.")
-            return self._generate_mock(prompt, system_prompt, reason=f"{self.provider.upper()}_API_KEY is not set.")
+            logger.error(f"[LLMClient] Missing API key for provider '{self.provider}'.")
+            return f"[Error Konfigurasi {self.provider.capitalize()}]: {self.provider.upper()}_API_KEY belum dikonfigurasi pada .env. Silakan atur API key atau set LLM_PROVIDER=mock untuk mode simulasi."
 
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}"
         }
 
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": bot_config.TEMPERATURE,
-            "max_tokens": bot_config.MAX_TOKENS
-        }
-
         url = f"{base_url.rstrip('/')}/chat/completions"
-        try:
-            resp = self.client.post(url, headers=headers, json=payload)
-            if resp.status_code == 200:
-                data = resp.json()
-                choices = data.get("choices", [])
-                if choices:
-                    return choices[0].get("message", {}).get("content", "").strip()
-                return "Maaf, tidak ada teks jawaban yang dikembalikan provider."
-            else:
-                logger.error(f"[LLMClient] Provider '{self.provider}' returned HTTP {resp.status_code}: {resp.text}")
-                return f"[Error {self.provider.capitalize()} API]: Terjadi kendala HTTP {resp.status_code} saat mengakses model."
-        except Exception as e:
-            logger.error(f"[LLMClient] Request to {self.provider} failed: {e}")
-            return f"[Error Koneksi]: Gagal menghubungi layanan {self.provider.capitalize()} ({e})."
+        
+        # Try each model candidate until one works
+        last_error = None
+        for model in model_candidates:
+            payload = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt}
+                ],
+                "temperature": bot_config.TEMPERATURE,
+                "max_tokens": bot_config.MAX_TOKENS
+            }
+            
+            try:
+                resp = self.client.post(url, headers=headers, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    choices = data.get("choices", [])
+                    if choices:
+                        logger.info(f"[LLMClient] Successfully used model: {model}")
+                        return choices[0].get("message", {}).get("content", "").strip()
+                    return "Maaf, tidak ada teks jawaban yang dikembalikan provider."
+                elif resp.status_code in (401, 403):
+                    logger.error(f"[LLMClient] Authentication error for {self.provider} (HTTP {resp.status_code}).")
+                    return f"[Error Kredensial {self.provider.capitalize()}]: API key tidak valid atau tidak memiliki izin (HTTP {resp.status_code})."
+                elif resp.status_code in (404, 429):
+                    logger.warning(f"[LLMClient] Model '{model}' returned HTTP {resp.status_code}. Trying next candidate...")
+                    last_error = f"{resp.status_code}: {resp.text[:120]}"
+                    continue
+                else:
+                    logger.error(f"[LLMClient] Provider '{self.provider}' model '{model}' returned HTTP {resp.status_code}: {resp.text}")
+                    last_error = f"{resp.status_code}: {resp.text[:120]}"
+                    continue
+            except Exception as e:
+                logger.warning(f"[LLMClient] Model '{model}' request failed: {e}. Trying next candidate...")
+                last_error = str(e)
+                continue
+        
+        # All candidates failed
+        logger.error(f"[LLMClient] All model attempts failed for {self.provider}. Last error: {last_error}")
+        return f"[Error {self.provider.capitalize()} API]: Semua model gagal merespons ({last_error}). Silakan periksa koneksi internet atau kuota API Key Anda."
 
     def _generate_mock(self, prompt: str, system_prompt: str, reason: str = "") -> str:
         """Returns a deterministic, formatted preview response for verification and tests."""

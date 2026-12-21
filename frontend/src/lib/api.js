@@ -67,7 +67,19 @@ async function request(endpoint, options = {}) {
 
   if (!response.ok) {
     const errorBody = await response.json().catch(() => ({ detail: response.statusText }));
-    throw new Error(errorBody.detail || errorBody.message || `HTTP ${response.status}`);
+    if (
+      (response.status === 401 || response.status === 403) &&
+      !endpoint.startsWith('/api/auth/') &&
+      typeof window !== 'undefined' &&
+      window.location?.pathname?.startsWith('/admin') &&
+      !window.location.pathname.startsWith('/admin/login')
+    ) {
+      clearAuthSession();
+      window.location.href = `/admin/login?error=session_expired&redirect=${encodeURIComponent(window.location.pathname)}`;
+    }
+    const err = new Error(errorBody.detail || errorBody.message || `HTTP ${response.status}`);
+    err.status = response.status;
+    throw err;
   }
 
   return response.json();
@@ -98,12 +110,47 @@ export async function streamPublicChatMessage(payload, onChunk, onMetadata, onSt
   });
 
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    const errorBody = await response.json().catch(() => ({ detail: response.statusText }));
+    if (
+      (response.status === 401 || response.status === 403) &&
+      !endpoint.startsWith('/api/auth/') &&
+      typeof window !== 'undefined' &&
+      window.location?.pathname?.startsWith('/admin') &&
+      !window.location.pathname.startsWith('/admin/login')
+    ) {
+      clearAuthSession();
+      window.location.href = `/admin/login?error=session_expired&redirect=${encodeURIComponent(window.location.pathname)}`;
+    }
+    const err = new Error(errorBody.detail || errorBody.message || `HTTP ${response.status}`);
+    err.status = response.status;
+    throw err;
   }
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+
+  const processLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data: ')) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(trimmed.slice(6));
+    } catch (e) {
+      console.warn('SSE parse error:', e);
+    }
+    if (parsed) {
+      if (parsed.type === 'token' && onChunk) {
+        onChunk(parsed.token);
+      } else if (parsed.type === 'metadata' && onMetadata) {
+        onMetadata(parsed);
+      } else if (parsed.type === 'status' && onStatus) {
+        onStatus(parsed.message ?? '');
+      } else if (parsed.type === 'error') {
+        throw new Error(parsed.message || 'Layanan basis data statistik sedang tidak tersedia.');
+      }
+    }
+  };
 
   while (true) {
     const { done, value } = await reader.read();
@@ -111,24 +158,12 @@ export async function streamPublicChatMessage(payload, onChunk, onMetadata, onSt
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop();
-
     for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('data: ')) {
-        try {
-          const parsed = JSON.parse(trimmed.slice(6));
-          if (parsed.type === 'token' && onChunk) {
-            onChunk(parsed.token);
-          } else if (parsed.type === 'metadata' && onMetadata) {
-            onMetadata(parsed);
-          } else if (parsed.type === 'status' && onStatus) {
-            onStatus(parsed.message ?? '');
-          }
-        } catch (e) {
-          console.warn('SSE parse error:', e);
-        }
-      }
+      processLine(line);
     }
+  }
+  if (buffer && buffer.trim()) {
+    processLine(buffer);
   }
 }
 

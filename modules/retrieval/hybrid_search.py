@@ -8,7 +8,7 @@ import re
 from typing import List, Dict, Any, Optional
 from loguru import logger
 
-from config.database import get_db_connection
+from config.database import get_db_connection, DatabaseUnavailableError, is_db_connection_error
 from chatbot.config import bot_config
 from modules.vectorization.embedder import VectorEmbedder
 from modules.retrieval.entity_dictionary import DemakEntityExtractor
@@ -168,14 +168,27 @@ class HybridRetriever:
                             "metadata": meta_dict
                         })
         except Exception as e:
+            if is_db_connection_error(e):
+                logger.error(f"[HybridRetriever] PostgreSQL unreachable during hybrid query: {e}")
+                raise DatabaseUnavailableError(
+                    "Layanan basis data statistik sedang tidak tersedia. Silakan coba beberapa saat lagi."
+                ) from e
             logger.warning(f"[HybridRetriever] Native PostgreSQL hybrid query failed ({e}). Falling back to dense search.")
             from modules.storage.postgres_store import PostgresVectorStore
             store = PostgresVectorStore()
-            results = store.search_with_prefilter(
-                query_embedding=query_vector,
-                daerah=target_daerah,
-                tahun=target_tahun,
-                n_results=top_k
-            )
+            try:
+                results = store.search_with_prefilter(
+                    query_embedding=query_vector,
+                    daerah=target_daerah,
+                    tahun=target_tahun,
+                    n_results=top_k
+                )
+            except Exception as e2:
+                if is_db_connection_error(e2):
+                    logger.error(f"[HybridRetriever] PostgreSQL unreachable during dense fallback: {e2}")
+                    raise DatabaseUnavailableError(
+                        "Layanan basis data statistik sedang tidak tersedia. Silakan coba beberapa saat lagi."
+                    ) from e2
+                raise
 
         return results

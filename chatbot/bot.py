@@ -165,7 +165,7 @@ class BPSChatbot:
         kecamatans = [
             'mranggen', 'sayung', 'karangawen', 'guntur', 'bonang', 'wedung',
             'mijen', 'gajah', 'karanganyar', 'karangtengah', 'wonosalam',
-            'dempet', 'kebonagung'
+            'dempet', 'kebonagung', 'demak'
         ]
         found_kec = None
         for k in kecamatans:
@@ -346,14 +346,24 @@ class BPSChatbot:
         # RAG Data Mode
         yield {"type": "status", "message": "Mencari data statistik..."}
 
+        from config.database import DatabaseUnavailableError
         effective_query = self._resolve_followup_query(question, session.history)
-        rag_package = self.feeder.feed_context(
-            query=effective_query,
-            daerah=daerah,
-            tahun=tahun,
-            kategori=kategori,
-            top_k=top_k
-        )
+        try:
+            rag_package = self.feeder.feed_context(
+                query=effective_query,
+                daerah=daerah,
+                tahun=tahun,
+                kategori=kategori,
+                top_k=top_k
+            )
+        except DatabaseUnavailableError as exc:
+            logger.error(f"[BPSChatbot] Streaming aborted — database unavailable: {exc}")
+            yield {
+                "type": "error",
+                "error_code": "DB_UNAVAILABLE",
+                "message": str(exc),
+            }
+            return
         context_str = rag_package["context_text"]
         citations = rag_package["citations"]
         timings = rag_package.get("timings")

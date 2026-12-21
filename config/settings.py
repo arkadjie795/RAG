@@ -7,13 +7,13 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    # PostgreSQL & pgvector Database Configuration
+    # PostgreSQL & pgvector Database Configuration (override via .env)
     DB_CONNECTION: str = "pgsql"
     DB_HOST: str = "10.133.21.24"
     DB_PORT: int = 5433
     DB_DATABASE: str = "bps_rag3321"
-    DB_USERNAME: str = "bpsdemak"
-    DB_PASSWORD: str = "demak3321"
+    DB_USERNAME: str = ""
+    DB_PASSWORD: str = ""
     DB_TIMEOUT: int = 10
 
     # Base paths
@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     DEFAULT_REGION_CODE: str = "3321"  # Demak BPS Area Code
 
     # Official BPS Web API Configuration (webapi.bps.go.id)
-    BPS_API_KEY: str = "b73ea5437eb23fb8309858b840029da2"
+    BPS_API_KEY: str = ""
     BPS_API_BASE_URL: str = "https://webapi.bps.go.id/v1/api/"
     BPS_DOMAIN_ID: str = "3321"
 

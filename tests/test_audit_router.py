@@ -94,7 +94,7 @@ def test_audit_summary_and_findings_endpoints(monkeypatch):
     monkeypatch.setattr(AuditStore, "get_summary", fake_get_summary)
     monkeypatch.setattr(AuditStore, "list_findings", fake_list_findings)
 
-    summary_resp = client.get("/api/audit/summary")
+    summary_resp = client.get("/api/audit/summary", headers=ADMIN_HEADERS)
     assert summary_resp.status_code == 200
     assert summary_resp.json() == summary_payload
 
@@ -109,6 +109,7 @@ def test_audit_summary_and_findings_endpoints(monkeypatch):
             "limit": 15,
             "offset": 5,
         },
+        headers=ADMIN_HEADERS,
     )
     assert findings_resp.status_code == 200
     body = findings_resp.json()
@@ -153,7 +154,7 @@ def test_audit_finding_detail_and_404(monkeypatch):
         lambda self, fid: sample_finding if fid == "fnd_detail_1" else None,
     )
 
-    missing_resp = client.get("/api/audit/findings/nonexistent_id")
+    missing_resp = client.get("/api/audit/findings/nonexistent_id", headers=ADMIN_HEADERS)
     assert missing_resp.status_code == 404
 
     # Simulate DB failure during optional table context enrichment -> should gracefully degrade
@@ -166,7 +167,7 @@ def test_audit_finding_detail_and_404(monkeypatch):
 
     monkeypatch.setattr(audit_router_mod, "get_db_cursor", failing_cursor)
 
-    ok_resp = client.get("/api/audit/findings/fnd_detail_1")
+    ok_resp = client.get("/api/audit/findings/fnd_detail_1", headers=ADMIN_HEADERS)
     assert ok_resp.status_code == 200
     detail = ok_resp.json()
     assert detail["finding_id"] == "fnd_detail_1"
@@ -218,7 +219,7 @@ def test_audit_finding_detail_and_404(monkeypatch):
         yield FakeCtxCursor()
 
     monkeypatch.setattr(audit_router_mod, "get_db_cursor", working_cursor)
-    enriched_resp = client.get("/api/audit/findings/fnd_detail_1")
+    enriched_resp = client.get("/api/audit/findings/fnd_detail_1", headers=ADMIN_HEADERS)
     assert enriched_resp.status_code == 200
     enriched = enriched_resp.json()
     assert enriched["table_context"]["side_a"]["total_rows"] == 2
@@ -244,7 +245,7 @@ def test_audit_run_status_and_409_when_already_running(monkeypatch):
             state.progress_pct = 40
             state.current_phase = "Mendeteksi konflik..."
 
-        status_resp = client.get("/api/audit/run-status")
+        status_resp = client.get("/api/audit/run-status", headers=ADMIN_HEADERS)
         assert status_resp.status_code == 200
         assert status_resp.json()["status"] == "RUNNING"
         assert status_resp.json()["progress_pct"] == 40
@@ -289,7 +290,7 @@ def test_audit_run_triggers_background_execution(monkeypatch):
         assert entered.wait(timeout=3)
 
         # Immediate poll while pending/in-flight must report RUNNING (5%, cleared error), not stale FAILED
-        poll_resp = client.get("/api/audit/run-status")
+        poll_resp = client.get("/api/audit/run-status", headers=ADMIN_HEADERS)
         assert poll_resp.status_code == 200
         poll_json = poll_resp.json()
         assert poll_json["status"] == "RUNNING"
@@ -510,12 +511,12 @@ def test_audit_authority_rules_list_and_delete(monkeypatch):
         lambda self, rid: rid == "rule_1",
     )
 
-    resp_default = client.get("/api/audit/authority-rules")
+    resp_default = client.get("/api/audit/authority-rules", headers=ADMIN_HEADERS)
     assert resp_default.status_code == 200
     assert resp_default.json()["total"] == 1
     assert resp_default.json()["items"][0]["rule_id"] == "rule_1"
 
-    resp_all = client.get("/api/audit/authority-rules?active_only=false")
+    resp_all = client.get("/api/audit/authority-rules?active_only=false", headers=ADMIN_HEADERS)
     assert resp_all.status_code == 200
     assert list_calls == [True, False]
 

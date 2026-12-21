@@ -20,6 +20,11 @@ class ChatbotConfig(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     OPENAI_MODEL: str = "gpt-4o-mini"
     GROQ_MODEL: str = "llama-3.1-8b-instant"
+    # Fallback models for Groq (auto-tried in order if primary fails 404/429)
+    GROQ_FALLBACK_MODELS: list[str] = [
+        "llama-3.1-8b-instant",
+        "llama-3.3-70b-versatile",
+    ]
     OLLAMA_MODEL: str = "llama3"
     
     # Custom Endpoints (e.g. for local Ollama, vLLM, or custom proxies)

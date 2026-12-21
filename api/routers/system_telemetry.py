@@ -6,10 +6,12 @@ import os
 import glob
 from pathlib import Path
 from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from loguru import logger
+from api.routers.ingestion import check_ingestion_auth
 from config.database import get_db_connection, get_db_cursor
+from config.settings import settings
 from modules.retrieval.hybrid_search import HybridRetriever
 
 router = APIRouter(prefix="/api/system", tags=["System Telemetry & Observability"])
@@ -40,12 +42,13 @@ def get_system_health() -> Dict[str, Any]:
         db_error = str(ex)
 
     gemini_key_set = bool(os.getenv("GEMINI_API_KEY"))
+    is_prod = os.getenv("APP_ENV", os.getenv("ENV", "development")).strip().lower() == "production"
 
     return {
         "status": "healthy" if db_ok else "degraded",
         "database_connected": db_ok,
-        "database_name": "bps_rag3321",
-        "database_host": "10.133.21.24:5433",
+        "database_name": settings.DB_DATABASE if not is_prod else "configured",
+        "database_host": f"{settings.DB_HOST}:{settings.DB_PORT}" if not is_prod else "redacted",
         "pgvector": {
             "installed": db_ok,
             "version": pgvector_ver,
@@ -56,12 +59,12 @@ def get_system_health() -> Dict[str, Any]:
             "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash"),
             "api_key_configured": gemini_key_set
         },
-        "db_error": db_error
+        "db_error": ("Database connection failed" if is_prod and db_error else db_error)
     }
 
 
 @router.get("/vector-stats")
-def get_vector_observability_stats() -> Dict[str, Any]:
+def get_vector_observability_stats(_user: Dict[str, Any] = Depends(check_ingestion_auth)) -> Dict[str, Any]:
     """Returns total vector chunks, embedding cache hit metrics, and category distributions."""
     try:
         with get_db_cursor() as cur:
@@ -108,7 +111,10 @@ def get_vector_observability_stats() -> Dict[str, Any]:
 
 
 @router.post("/test-search")
-def test_hybrid_search(req: SearchTestRequest) -> Dict[str, Any]:
+def test_hybrid_search(
+    req: SearchTestRequest,
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """
     Simulates search query in Playground and returns top-k retrieved chunks
     with reciprocal rank fusion (RRF) scores and content snippets.
@@ -133,7 +139,10 @@ def test_hybrid_search(req: SearchTestRequest) -> Dict[str, Any]:
 
 
 @router.get("/logs")
-def get_recent_system_logs(lines: int = Query(50, ge=10, le=500)) -> Dict[str, Any]:
+def get_recent_system_logs(
+    lines: int = Query(50, ge=10, le=500),
+    _user: Dict[str, Any] = Depends(check_ingestion_auth),
+) -> Dict[str, Any]:
     """Returns recent log lines for live console monitor."""
     log_files = glob.glob("logs/*.log")
     recent_lines = []

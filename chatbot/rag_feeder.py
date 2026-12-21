@@ -787,13 +787,21 @@ class RAGFeeder:
         else:
             logger.debug(f"[RAGFeeder] Vectorizing query: '{query}'")
             query_vector = self.embedder.generate_embeddings([query])[0]
-            results = self.vector_store.search_with_prefilter(
-                query_embedding=query_vector,
-                daerah=daerah,
-                tahun=detected_year,
-                kategori=kategori,
-                n_results=top_k
-            )
+            try:
+                results = self.vector_store.search_with_prefilter(
+                    query_embedding=query_vector,
+                    daerah=daerah,
+                    tahun=detected_year,
+                    kategori=kategori,
+                    n_results=top_k
+                )
+            except Exception as exc:
+                from config.database import DatabaseUnavailableError, is_db_connection_error
+                if is_db_connection_error(exc):
+                    raise DatabaseUnavailableError(
+                        "Layanan basis data statistik sedang tidak tersedia. Silakan coba beberapa saat lagi."
+                    ) from exc
+                raise
 
         search_ms = (time.perf_counter() - t_search_start) * 1000.0
         t_enrich_start = time.perf_counter()

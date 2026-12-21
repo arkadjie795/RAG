@@ -10,6 +10,28 @@ from loguru import logger
 from config.settings import settings
 
 
+class DatabaseUnavailableError(RuntimeError):
+    """Raised when PostgreSQL cannot be reached (connection refused, network/timeout error)."""
+
+
+def is_db_connection_error(exc: BaseException) -> bool:
+    """Returns True when an exception indicates PostgreSQL connectivity failure."""
+    if isinstance(exc, (psycopg2.OperationalError, psycopg2.InterfaceError)):
+        return True
+    msg = str(exc).lower()
+    return any(
+        needle in msg
+        for needle in (
+            "timeout expired",
+            "could not connect",
+            "connection refused",
+            "connection timed out",
+            "server closed the connection",
+            "network is unreachable",
+        )
+    )
+
+
 def get_db_connection(database: str = None) -> PgConnection:
     """
     Returns a connection to the PostgreSQL database with pgvector support.

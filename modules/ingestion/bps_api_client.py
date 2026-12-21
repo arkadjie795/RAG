@@ -27,7 +27,7 @@ class BPSWebApiClient:
         registry: Optional[PublicationRegistry] = None,
         target_dir: Optional[Path] = None
     ):
-        self.api_key = api_key or getattr(settings, "BPS_API_KEY", "b73ea5437eb23fb8309858b840029da2")
+        self.api_key = api_key or getattr(settings, "BPS_API_KEY", "")
         self.base_url = (base_url or getattr(settings, "BPS_API_BASE_URL", "https://webapi.bps.go.id/v1/api/")).rstrip("/")
         self.domain_id = domain_id or getattr(settings, "BPS_DOMAIN_ID", "3321")
         self.registry = registry or PublicationRegistry()

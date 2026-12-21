@@ -24,6 +24,7 @@ from api.routers.data_viewer import (
 )
 
 client = TestClient(app)
+ADMIN_HEADERS = {"Authorization": "Bearer dev_token_bps_3321"}
 
 
 class TestDataViewerHumanReadable(unittest.TestCase):
@@ -141,7 +142,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
-            resp = client.get("/api/data/table/pub1_t1")
+            resp = client.get("/api/data/table/pub1_t1", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             payload = resp.json()["data"]
             self.assertEqual(payload["headers"], ["Kecamatan", "Laki laki", "Perempuan"])
@@ -160,7 +161,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx_404.__enter__.return_value = mock_cur_404
         mock_ctx_404.__exit__.return_value = False
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_404):
-            resp_404 = client.get("/api/data/table/missing_id")
+            resp_404 = client.get("/api/data/table/missing_id", headers=ADMIN_HEADERS)
             self.assertEqual(resp_404.status_code, 404)
 
     def test_clean_narrative_text_strips_rag_prefix(self):
@@ -182,7 +183,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
-            resp = client.get("/api/data/publication/pub1/conversion-preview")
+            resp = client.get("/api/data/publication/pub1/conversion-preview", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             data = resp.json()
             self.assertTrue(data["success"])
@@ -209,7 +210,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx_pop.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_pop):
-            resp = client.get("/api/data/publication/pub2/conversion-preview")
+            resp = client.get("/api/data/publication/pub2/conversion-preview", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             data = resp.json()
             self.assertEqual(len(data["narratives"]), 1)
@@ -245,7 +246,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
-            resp = client.get("/api/data/tables?limit=5&doc_id=pub1")
+            resp = client.get("/api/data/tables?limit=5&doc_id=pub1", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             item = resp.json()["items"][0]
             self.assertEqual(item["doc_title"], "Demak Dalam Angka 2026")
@@ -422,7 +423,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
-            resp = client.get("/api/data/table/pub1_t9")
+            resp = client.get("/api/data/table/pub1_t9", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             payload = resp.json()["data"]
             self.assertIsNotNone(payload["quality_warning"])
@@ -444,7 +445,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx_prev.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_prev):
-            resp = client.get("/api/data/publication/pub1/conversion-preview")
+            resp = client.get("/api/data/publication/pub1/conversion-preview", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             tables = resp.json()["tables"]
             self.assertEqual(len(tables), 1)
@@ -466,7 +467,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx_pubs.__enter__.return_value = mock_cur_pubs
         mock_ctx_pubs.__exit__.return_value = False
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_pubs):
-            client.get("/api/data/publications")
+            client.get("/api/data/publications", headers=ADMIN_HEADERS)
             pubs_sql = " ".join(c[0][0] for c in mock_cur_pubs.execute.call_args_list)
             self.assertIn(sql_no_alias.strip(), pubs_sql)
 
@@ -476,7 +477,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx_ver.__enter__.return_value = mock_cur_ver
         mock_ctx_ver.__exit__.return_value = False
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_ver):
-            client.get("/api/data/publication/pub1/verify")
+            client.get("/api/data/publication/pub1/verify", headers=ADMIN_HEADERS)
             ver_sql = mock_cur_ver.execute.call_args_list[0][0][0]
             self.assertIn(sql_no_alias.strip(), ver_sql)
 
@@ -487,7 +488,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx_tbl.__enter__.return_value = mock_cur_tbl
         mock_ctx_tbl.__exit__.return_value = False
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx_tbl):
-            client.get("/api/data/tables")
+            client.get("/api/data/tables", headers=ADMIN_HEADERS)
             tbl_sql = mock_cur_tbl.execute.call_args_list[0][0][0]
             self.assertIn(sql_st_alias.strip(), tbl_sql)
             self.assertIn("pdf_extraction", tbl_sql)
@@ -524,7 +525,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
-            resp = client.get("/api/data/bps-tables?menu_name=Ekonomi%20dan%20Perdagangan")
+            resp = client.get("/api/data/bps-tables?menu_name=Ekonomi%20dan%20Perdagangan", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             body = resp.json()
             self.assertTrue(body["success"])
@@ -597,7 +598,7 @@ class TestDataViewerHumanReadable(unittest.TestCase):
         mock_ctx.__exit__.return_value = False
 
         with patch("api.routers.data_viewer.get_db_cursor", return_value=mock_ctx):
-            resp = client.get("/api/data/bps-tables/bps_dyn_296/cross-check")
+            resp = client.get("/api/data/bps-tables/bps_dyn_296/cross-check", headers=ADMIN_HEADERS)
             self.assertEqual(resp.status_code, 200)
             body = resp.json()
             self.assertTrue(body["success"])

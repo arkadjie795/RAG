@@ -510,7 +510,7 @@ class BPSTableExtractor:
         # 1a. Line-start caption (`Tabel 2.9` standalone or `Tabel 2.1 <title>`)
         #     Prefer Indonesian 'Tabel' over English 'Table' if both appear
         line_start_re = re.compile(
-            r"^(Tabel|Table)\s+(\d+(?:\.\d+)*)(?![\d.])\.?\s*[:\.]?\s*(.*)$",
+            r"^(Tabel|Table)\s+(\d+(?:\.\d+)*)(?!\d)\.?\s*[:\.]?\s*(.*)$",
             re.IGNORECASE,
         )
         for pref_kw in ("tabel", "table"):
@@ -534,7 +534,7 @@ class BPSTableExtractor:
         # 1b. Mid-line BPS caption (`... Tabel 2.1 <title>`)
         for i, ln in enumerate(lines):
             m_single = re.search(
-                r"\b(Tabel|Table)\s+(\d+(?:\.\d+)*)(?![\d.])\.?\s*[:\.]?\s*(.+)$",
+                r"\b(Tabel|Table)\s+(\d+(?:\.\d+)*)(?!\d)\.?\s*[:\.]?\s*(.+)$",
                 ln,
                 re.IGNORECASE,
             )
