@@ -57,7 +57,7 @@ function formatBytes(bytes) {
         <thead class="bg-slate-50/80 border-b border-slate-200 text-slate-600 uppercase text-[10px] font-bold tracking-wider">
           <tr>
             <th class="w-10 px-3 py-3.5 text-center">#</th>
-            <th class="px-4 py-3.5">Judul Buku Publikasi Resmi BPS</th>
+            <th class="px-4 py-3.5">Judul Tabel Statistik</th>
             <th class="px-4 py-3.5">Wilayah</th>
             <th class="px-4 py-3.5">Rilis / Tahun</th>
             <th class="px-4 py-3.5">Jml Tabel</th>
@@ -96,7 +96,7 @@ function formatBytes(bytes) {
           <template v-else v-for="pub in publications" :key="pub.doc_id">
             <tr
               class="hover:bg-sky-50/30 transition group cursor-pointer"
-              :class="{ 'bg-sky-50/50': expandedPubIds.has(pub.doc_id) }"
+              :class="{ 'bg-amber-50 hover:bg-amber-50': expandedPubIds.has(pub.doc_id) }"
               @click="emit('toggle-publication', pub.doc_id)"
             >
               <td class="px-3 py-3.5 text-center" @click.stop="emit('toggle-publication', pub.doc_id)">
@@ -110,7 +110,10 @@ function formatBytes(bytes) {
                 </button>
               </td>
 
-              <td class="px-4 py-3.5 font-bold text-slate-900 group-hover:text-sky-900 transition">
+              <td
+                class="px-4 py-3.5 font-bold text-slate-900 group-hover:text-sky-900 transition"
+                :class="{ 'text-amber-950': expandedPubIds.has(pub.doc_id) }"
+              >
                 <div class="flex items-center space-x-2">
                   <span class="text-xs font-bold leading-snug">{{ pub.judul }}</span>
                 </div>
@@ -237,12 +240,12 @@ function formatBytes(bytes) {
             </tr>
 
             <!-- EXPANDED ACCORDION ROW -->
-            <tr v-if="expandedPubIds.has(pub.doc_id)" class="bg-slate-50/60 border-b border-sky-200">
-              <td colspan="7" class="p-0">
-                <div class="py-4 px-6 sm:px-10 bg-gradient-to-b from-sky-50/50 to-slate-50/90 border-y border-sky-100">
+            <tr v-if="expandedPubIds.has(pub.doc_id)" class="bg-sky-50 border-b border-sky-200">
+              <td colspan="8" class="p-0">
+                <div class="w-full box-border py-4 px-6 sm:px-10 bg-gradient-to-b from-sky-100/80 to-sky-50 border-y border-sky-200">
                   <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div class="flex items-center space-x-2">
-                      <span class="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center space-x-1.5">
+                      <span class="text-xs font-black text-sky-950 uppercase tracking-wider flex items-center space-x-1.5">
                         <Grid class="w-3.5 h-3.5 text-sky-700" />
                         <span>Daftar Tabel Hasil Ekstraksi: {{ pub.judul }}</span>
                       </span>
@@ -278,7 +281,7 @@ function formatBytes(bytes) {
 
                   <div v-else class="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-2xs">
                     <table class="w-full text-left text-xs">
-                      <thead class="bg-slate-100/90 border-b border-slate-200 text-slate-600 uppercase text-[9px] font-bold tracking-wider">
+                      <thead class="bg-sky-100 border-b border-sky-200 text-slate-700 uppercase text-[9px] font-bold tracking-wider">
                         <tr>
                           <th class="w-8 px-3 py-2 text-center">No.</th>
                           <th class="px-3 py-2">Judul Tabel Statistik</th>

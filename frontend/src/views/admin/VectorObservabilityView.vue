@@ -1,13 +1,13 @@
 <template>
   <div class="space-y-6 max-w-6xl mx-auto">
     <!-- Header -->
-    <div class="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div>
+    <div class="admin-page-hero flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div class="admin-page-hero-copy">
         <h2 class="text-xl font-black text-slate-900 tracking-tight flex items-center space-x-2">
-          <span>🧠 Vector & Knowledge Observability</span>
+          <span>Vector &amp; knowledge observability</span>
         </h2>
         <p class="text-xs sm:text-sm text-slate-500 mt-1">
-          Telemetri indeks pgvector HNSW, efisiensi persistent embedding cache, dan pengujian kualitas pencarian semantik hibrida (RRF).
+          Telemetri indeks pgvector HNSW, efisiensi embedding cache, dan uji kualitas pencarian semantik hibrida (RRF).
         </p>
       </div>
 
@@ -17,34 +17,34 @@
         class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 self-start sm:self-auto cursor-pointer"
       >
         <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': isLoadingStats }" />
-        <span>Segarkan Telemetri</span>
+        <span>Segarkan telemetri</span>
       </button>
     </div>
 
     <!-- KPI STATS CARDS -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
-        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Total Vector Chunks</p>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+      <div class="bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-xs">
+        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-normal sm:tracking-wider">Total Vector Chunks</p>
         <p class="text-2xl font-black text-slate-900 mt-1 font-mono">{{ stats.total_chunks }}</p>
         <p class="text-[11px] text-emerald-600 mt-1 flex items-center space-x-1 font-medium">
           <span>✓ pgvector HNSW terindeks</span>
         </p>
       </div>
 
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
-        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Cached Embeddings</p>
+      <div class="bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-xs">
+        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-normal sm:tracking-wider">Cached Embeddings</p>
         <p class="text-2xl font-black text-sky-700 mt-1 font-mono">{{ stats.cached_embeddings }}</p>
         <p class="text-[11px] text-slate-500 mt-1 font-medium">MD5 Hash-deduplicated</p>
       </div>
 
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
-        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Tabel Terindeks</p>
+      <div class="bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-xs">
+        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-normal sm:tracking-wider">Tabel Terindeks</p>
         <p class="text-2xl font-black text-indigo-700 mt-1 font-mono">{{ stats.total_tables }}</p>
         <p class="text-[11px] text-slate-500 mt-1 font-medium">Dari {{ stats.total_publications }} publikasi</p>
       </div>
 
-      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs">
-        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Metode Pencarian</p>
+      <div class="bg-white border border-slate-200 rounded-2xl p-3 sm:p-5 shadow-xs">
+        <p class="text-[11px] font-bold text-slate-500 uppercase tracking-normal sm:tracking-wider">Metode Pencarian</p>
         <p class="text-lg font-black text-orange-600 mt-1 font-mono">Hybrid RRF</p>
         <p class="text-[11px] text-slate-500 mt-1 font-medium">Dense Vector + FTS Bahasa</p>
       </div>

@@ -497,45 +497,47 @@ function closePdfViewer() {
 </script>
 
 <template>
-  <div class="space-y-6 max-w-7xl mx-auto">
+  <div class="space-y-4 sm:space-y-6 max-w-7xl mx-auto">
     <!-- Header & Tab Switcher -->
-    <div class="bg-white border border-slate-200 rounded-2xl p-6 shadow-xs space-y-5">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
+    <div class="admin-data-header space-y-4 sm:space-y-5">
+      <div class="admin-page-hero admin-data-hero flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="admin-page-hero-copy">
           <h2 class="text-xl font-black text-slate-900 tracking-tight flex items-center space-x-2">
-            <span>🗄️ BPS Demak Official Publications & Tables Explorer</span>
+            <span>Publikasi &amp; Data Explorer</span>
           </h2>
           <p class="text-xs sm:text-sm text-slate-500 mt-1">
-            Periksa berkas PDF publikasi resmi BPS, baca hasil konversi (tabel & tulisan) dalam format ramah manusia, serta telusuri seluruh tabel statistik terindeks.
+            Periksa berkas PDF publikasi resmi BPS, hasil konversinya, dan seluruh tabel statistik yang sudah terindeks.
           </p>
         </div>
 
-        <div class="flex items-center space-x-2 flex-wrap gap-y-2">
-          <span class="px-3 py-1.5 bg-sky-50 text-sky-800 border border-sky-200 rounded-xl text-xs font-black flex items-center space-x-1.5">
-            <FileText class="w-3.5 h-3.5 text-sky-600" />
-            <span>{{ totalPubs.toLocaleString('id-ID') }} Publikasi Resmi</span>
+        <div class="admin-page-hero-actions admin-data-metrics">
+          <span class="justify-center px-2.5 sm:px-3 py-2 sm:py-1.5 bg-sky-50 text-sky-800 border border-sky-200 rounded-xl text-xs font-black flex items-center space-x-1.5">
+            <span>{{ totalPubs.toLocaleString('id-ID') }} publikasi resmi</span>
           </span>
-          <span class="px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-black flex items-center space-x-1.5">
-            <Database class="w-3.5 h-3.5 text-emerald-600" />
-            <span>{{ totalTablesOverall.toLocaleString('id-ID') }} Tabel Terindeks</span>
+          <span class="justify-center px-2.5 sm:px-3 py-2 sm:py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-black flex items-center space-x-1.5">
+            <span>{{ totalTablesOverall.toLocaleString('id-ID') }} tabel terindeks</span>
+          </span>
+          <span class="justify-center px-2.5 sm:px-3 py-2 sm:py-1.5 bg-violet-50 text-violet-800 border border-violet-200 rounded-xl text-xs font-black flex items-center space-x-1.5">
+            <span>{{ totalBpsApiTables.toLocaleString('id-ID') }} tabel Web API</span>
           </span>
         </div>
       </div>
 
       <!-- Segmented Tabs -->
-      <div class="border-t border-slate-100 pt-4 flex flex-wrap items-center justify-between gap-3">
-        <div class="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+      <div class="admin-data-tabs border-t border-slate-100 pt-3 sm:pt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div class="grid w-full grid-cols-3 rounded-xl bg-slate-100 p-1 border border-slate-200 sm:inline-flex sm:w-auto">
           <button
             type="button"
             @click="switchTab('publications')"
-            class="px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center space-x-2"
+            class="min-w-0 px-1.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center justify-center gap-1 sm:gap-2"
             :class="activeTab === 'publications'
               ? 'bg-white text-sky-800 shadow-2xs border border-slate-200/80'
               : 'text-slate-600 hover:text-slate-900'"
           >
             <FileText class="w-4 h-4" :class="activeTab === 'publications' ? 'text-sky-600' : 'text-slate-400'" />
-            <span>Katalog Publikasi (PDF & Hasil Konversi)</span>
-            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800">
+            <span class="sm:hidden">Publikasi</span>
+            <span class="hidden sm:inline">Katalog Publikasi (PDF & Hasil Konversi)</span>
+            <span class="hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-black bg-sky-100 text-sky-800">
               {{ totalPubs }}
             </span>
           </button>
@@ -543,14 +545,15 @@ function closePdfViewer() {
           <button
             type="button"
             @click="switchTab('tables')"
-            class="px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center space-x-2"
+            class="min-w-0 px-1.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center justify-center gap-1 sm:gap-2"
             :class="activeTab === 'tables'
               ? 'bg-white text-emerald-800 shadow-2xs border border-slate-200/80'
               : 'text-slate-600 hover:text-slate-900'"
           >
             <Grid class="w-4 h-4" :class="activeTab === 'tables' ? 'text-emerald-600' : 'text-slate-400'" />
-            <span>Tabel PDF Terindeks</span>
-            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+            <span class="sm:hidden">Tabel PDF</span>
+            <span class="hidden sm:inline">Tabel PDF Terindeks</span>
+            <span class="hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
               {{ totalTablesOverall.toLocaleString('id-ID') }}
             </span>
           </button>
@@ -558,14 +561,15 @@ function closePdfViewer() {
           <button
             type="button"
             @click="switchTab('bps_api')"
-            class="px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center space-x-2"
+            class="min-w-0 px-1.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer inline-flex items-center justify-center gap-1 sm:gap-2"
             :class="activeTab === 'bps_api'
               ? 'bg-white text-indigo-800 shadow-2xs border border-slate-200/80'
               : 'text-slate-600 hover:text-slate-900'"
           >
             <Globe class="w-4 h-4" :class="activeTab === 'bps_api' ? 'text-indigo-600' : 'text-slate-400'" />
-            <span>Tabel Web API BPS</span>
-            <span class="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800">
+            <span class="sm:hidden">Web API</span>
+            <span class="hidden sm:inline">Tabel Web API BPS</span>
+            <span class="hidden sm:inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800">
               {{ totalBpsApiTables.toLocaleString('id-ID') }}
             </span>
           </button>
@@ -574,7 +578,7 @@ function closePdfViewer() {
         <button
           type="button"
           @click="refreshCurrentTab"
-          class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 transition cursor-pointer inline-flex items-center space-x-1.5"
+          class="self-end sm:self-auto px-3 py-2 rounded-xl text-xs font-bold bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 transition cursor-pointer inline-flex items-center space-x-1.5"
         >
           <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': isCurrentTabLoading }" />
           <span>Muat Ulang</span>
