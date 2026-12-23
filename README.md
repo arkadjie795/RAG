@@ -59,6 +59,11 @@ docker compose up -d --build
 
 ## Changelog
 
+### 2026-12-23
+- **Merge Redesign Frontend Responsif Sahabat Data & Sinkronisasi Stabilitas (`origin/main`)**:
+  - Menggabungkan pembaruan antarmuka responsif Portal Publik ([`PublicLayout.vue`](frontend/src/layouts/PublicLayout.vue), [`PublicChatView.vue`](frontend/src/views/public/PublicChatView.vue)) dan Portal Admin ([`AdminLayout.vue`](frontend/src/layouts/AdminLayout.vue), [`IngestionHubView.vue`](frontend/src/views/admin/IngestionHubView.vue), [`DataExplorerView.vue`](frontend/src/views/admin/DataExplorerView.vue), [`PublicationsTab.vue`](frontend/src/components/admin/data-explorer/PublicationsTab.vue), [`VectorObservabilityView.vue`](frontend/src/views/admin/VectorObservabilityView.vue), [`SystemLogsView.vue`](frontend/src/views/admin/SystemLogsView.vue)) bersama gaya global di [`frontend/src/style.css`](frontend/src/style.css) dan [`frontend/vite.config.js`](frontend/vite.config.js).
+  - Menyinkronkan perbaikan stabilitas API/RAG/LLM dan keamanan ([`api/routers/auth.py`](api/routers/auth.py), [`api/routers/data_viewer.py`](api/routers/data_viewer.py), [`api/routers/audit.py`](api/routers/audit.py), [`chatbot/llm_client.py`](chatbot/llm_client.py), [`chatbot/rag_feeder.py`](chatbot/rag_feeder.py), [`modules/retrieval/hybrid_search.py`](modules/retrieval/hybrid_search.py), [`frontend/src/lib/api.js`](frontend/src/lib/api.js)), penambahan unit & E2E tests ([`frontend/tests/auditApi.test.js`](frontend/tests/auditApi.test.js), [`tests/test_auth_security.py`](tests/test_auth_security.py), [`tests/test_db_outage_and_llm.py`](tests/test_db_outage_and_llm.py), [`tests/test_master_rag_and_llm_e2e.py`](tests/test_master_rag_and_llm_e2e.py)), serta dokumentasi audit dan skrip utilitas di `project_audit/` dan `scripts/`.
+
 ### 2026-12-16
 - **Dashboard Audit Konsistensi Data, Deteksi Blind Spot Chatbot, & Override Sumber Otoritatif (`/admin/audit`)**:
   - Menambahkan skema audit non-destruktif (`data_audit_runs`, `data_inconsistencies`, `data_authority_rules`) pada [`modules/storage/postgres_schema.sql`](modules/storage/postgres_schema.sql) beserta layer persistensi idempoten di [`modules/audit/audit_store.py`](modules/audit/audit_store.py) yang mempertahankan status *triage* non-`OPEN` antar pemindaian dan menginisialisasi skema secara aman saat startup/pembacaan awal.
